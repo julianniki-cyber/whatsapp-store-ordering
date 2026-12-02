@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WhatsApp Store Ordering</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="top"><h1>From a WhatsApp message to a packed order</h1>
+<p>A working prototype. On the left, a customer types her shopping list into the store's WhatsApp chat and the assistant builds her cart. On the right, the store owner gets the same order as a priced packing list. The store, customers and products are sample data. Connect the dashboard to the ordering server to see real WhatsApp orders.</p></header>
+<main class="wrap">
+<div class="phonecol"><p class="lbl">Customer's WhatsApp</p>
+<div class="phone"><div class="screen">
+<div class="ph-h"><div class="av">SG</div><div><b>Sharma General Store</b><small>Business account</small></div></div>
+<div class="msgs" id="msgs" aria-live="polite"></div>
+<form class="comp" id="comp"><input id="inp" autocomplete="off" placeholder="Type your list…" aria-label="Message"><button class="send" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 20.5 21 12 3 3.5l.01 6.6L15 12 3.01 13.9z"/></svg></button></form>
+<div class="sheet" id="sheet" hidden><div class="sh-h"><button id="shClose" aria-label="Close catalog">✕</button><div><b id="shT">Catalog</b><small id="shS">Sharma General Store</small></div></div>
+<input id="shQ" placeholder="Search products" aria-label="Search products"><div class="chips" id="shCats"></div><div class="sh-list" id="shList"></div><div class="shbar"><button id="shSend" disabled>Add items to your cart</button></div></div>
+<div class="over" id="lsheet" hidden><div class="panel"><div class="ph2"><button id="lClose" aria-label="Close">✕</button><b id="lTitle"></b></div><div class="lb" id="lBody"></div><div class="pb"><button id="lSend" disabled>Send</button></div></div></div>
+<div class="over" id="psheet" hidden><div class="panel"><div class="ph2"><button id="pClose" aria-label="Close">✕</button><b>Review and pay</b></div><div class="lb" id="pBody"></div><div class="pb"><button id="pPay">Pay</button></div></div></div>
+</div></div>
+<div class="tries"><p class="lbl">Try sending</p><div id="tries"></div></div>
+<label class="aibar"><input type="checkbox" id="aiT" checked><span id="aiL">Checking for Claude AI…</span></label>
+<details class="limits" open><summary>Built to WhatsApp's real limits</summary><ul>
+<li>Reply buttons: up to 3 per message, 20 characters each.</li>
+<li>Lists ("Which milk?", Edit cart): up to 10 rows, 24-character titles.</li>
+<li>The cart is an ordinary message. It can't update itself, so every change sends a fresh one.</li>
+<li>The catalog and its + / − cart are WhatsApp's own screens, filled from the store's product list.</li>
+<li>"Review and pay" is WhatsApp's UPI payment message. It needs a Razorpay, PayU, BillDesk or Zaakpay account.</li>
+<li>Pictures: the catalog, product messages and one image above a button message. List rows can't show pictures, so "Which milk?" is sent as a product message.</li>
+<li>Free-form replies only within 24 hours of the customer's last message. Later updates use paid template messages.</li></ul></details>
+</div>
+<section class="dash">
+<div class="dh"><div><p class="lbl" style="margin:0 0 4px">Store owner's dashboard</p><h2>Sharma General Store</h2><p>WhatsApp orders, already matched to your products.</p></div>
+<div class="tabs" role="tablist"><button data-tab="orders" aria-selected="true">Orders</button><button data-tab="products" aria-selected="false">Products</button></div></div>
+<div class="live"><span id="liveS">Showing sample orders only.</span><form id="liveF"><input id="liveK" type="password" placeholder="Server key" aria-label="Server key" autocomplete="off" required><button>Show real orders</button></form><button id="liveOff" hidden>Disconnect</button></div>
+<div class="stats" id="stats"></div>
+<div id="vOrders" class="ogrid"><div class="olist" id="olist"></div><div class="odet" id="odet"></div></div>
+<div id="vProducts" hidden><div class="ptools"><input id="psearch" placeholder="Search products" aria-label="Search products"></div>
+<div class="scroll"><table class="stack"><thead><tr><th class="ptd">Photo</th><th>Product</th><th>Size</th><th>Also understood as</th><th class="num">Price</th><th>Stock</th></tr></thead><tbody id="ptbody"></tbody></table></div>
+<p class="muted" style="margin-top:10px;font-size:13px">Switch an item off and the assistant offers customers a substitute when they ask for it.</p></div>
+</section></main>
+<div class="toast" id="toast" role="status"></div>
+<script src="shared/store-core.js"></script>
+<script src="js/config.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

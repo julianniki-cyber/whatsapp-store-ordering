@@ -1,0 +1,25 @@
+# Render blueprint for the ordering server. Render > New > Blueprint > pick this repo.
+# It asks for ANTHROPIC_API_KEY and ADMIN_KEY. Add the WhatsApp keys later under Environment.
+services:
+  - type: web
+    name: store-ordering-bot
+    runtime: node
+    plan: free
+    buildCommand: cd server && npm install
+    startCommand: node server/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ADMIN_KEY
+        sync: false
+      - key: AI_MODEL
+        value: claude-opus-5-5
+      - key: STORE_NAME
+        value: Sharma General Store
+      - key: ALLOW_ORIGIN
+        value: https://julianniki-cyber.github.io
+      - key: PARSE_LIMIT_PER_HOUR
+        value: "40"
+      - key: DRY_RUN
+        value: "1"

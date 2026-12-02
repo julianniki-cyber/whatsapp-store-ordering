@@ -1,0 +1,17 @@
+{
+  "name": "whatsapp-store-ordering-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WhatsApp ordering bot and order API for a departmental store, with Claude reading shopping lists.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dry-run": "DRY_RUN=1 node server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
