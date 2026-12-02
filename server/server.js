@@ -1,16 +1,21 @@
 /*
-  WhatsApp Store Ordering: server.
+  WhatsApp Store Ordering: server for many stores.
 
-  - POST /parse            reads a shopping message with Claude (used by the web demo)
-  - GET/POST /webhook      Meta sends incoming WhatsApp messages here; the bot replies
-  - GET /orders            orders placed on WhatsApp, for the owner's dashboard   (server key)
-  - POST /orders/status    move an order along and message the customer          (server key)
-  - GET /products          stock of every product                                  (server key)
-  - POST /products/stock   switch a product in or out of stock                     (server key)
-  - GET /health            what is configured
+  Roles
+  - Super admin: creates stores, gives each store owner a login, connects each store's WhatsApp number.
+  - Store owner: manages their own products and orders; their WhatsApp bot uses their products.
 
-  Needs Node.js 18 or newer. Start: cd server, npm install, npm start.
-  Settings come from server/.env (see .env.example) or the host's environment.
+  Routes
+  - POST /auth/login, POST /auth/logout, GET /auth/me, POST /auth/password
+  - GET /admin/stores, POST /admin/stores, PUT /admin/stores/:id, POST /admin/stores/:id/password   (super admin)
+  - GET /api/store, GET/POST /api/products, PUT/DELETE /api/products/:id, POST /api/products/import,
+    POST /api/products/sample, GET /api/orders, POST /api/orders/:no/status, POST /api/bot-test       (store owner;
+    a super admin passes X-Store-Id)
+  - GET/POST /webhook     Meta sends every store's WhatsApp messages here; routed by phone number ID
+  - POST /demo/parse      the public demo page's AI
+  - GET /health
+
+  Needs Node.js 18+. Start: cd server, npm install, npm start. Settings: server/.env (see .env.example).
 */
 'use strict';
 
@@ -19,7 +24,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-/* ---------- load .env without extra packages ---------- */
+/* ---------- settings ---------- */
 const envPath = path.join(__dirname, '.env');
 if (fs.existsSync(envPath)) {
   fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach((line) => {
@@ -27,53 +32,121 @@ if (fs.existsSync(envPath)) {
     if (m && !line.trim().startsWith('#') && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
   });
 }
-// Pasted keys often carry spaces or quotes.
 const cleanKey = (process.env.ANTHROPIC_API_KEY || '').replace(/\s+/g, '').replace(/^["']+|["']+$/g, '');
 if (cleanKey) process.env.ANTHROPIC_API_KEY = cleanKey;
 
 const PORT = Number(process.env.PORT || 8787);
-const STORE_NAME = process.env.STORE_NAME || 'Sharma General Store';
 const WA_TOKEN = process.env.WA_TOKEN || '';
-const WA_PHONE_ID = process.env.WA_PHONE_NUMBER_ID || '';
 const WA_API_VERSION = process.env.WA_API_VERSION || 'v21.0';
 const VERIFY_TOKEN = process.env.WA_VERIFY_TOKEN || '';
 const APP_SECRET = process.env.WA_APP_SECRET || '';
-const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const ALLOW_ORIGIN = process.env.ALLOW_ORIGIN || '*';
 const DRY_RUN = process.env.DRY_RUN === '1';
-const PARSE_LIMIT = Number(process.env.PARSE_LIMIT_PER_HOUR || 40);
 const AI_READY = Boolean(cleanKey);
-const WA_READY = Boolean(WA_TOKEN && WA_PHONE_ID);
 
 const core = require('../shared/store-core.js');
+const db = require('./db');
+const auth = require('./auth');
 const ai = require('./ai-parse');
-const createBot = require('./bot');
+const { converse, statusText } = require('./bot');
+const { q } = db;
 
-/* ---------- data, kept in JSON files in server/data ---------- */
-const dataDir = path.join(__dirname, 'data');
-fs.mkdirSync(dataDir, { recursive: true });
-const file = (n) => path.join(dataDir, n + '.json');
-const load = (n, fb) => { try { return JSON.parse(fs.readFileSync(file(n), 'utf8')); } catch (e) { return fb; } };
-const db = {
-  sessions: load('sessions', {}),
-  customers: load('customers', {}),
-  orders: load('orders', []),
-  meta: load('meta', { seq: 5000, outOfStock: null }),
-  save() { ['sessions', 'customers', 'orders', 'meta'].forEach((n) => fs.writeFileSync(file(n), JSON.stringify(this[n], null, 1))); }
-};
-if (Array.isArray(db.meta.outOfStock)) core.P.forEach((p) => { p.stock = !db.meta.outOfStock.includes(p.id); });
-const saveStock = () => { db.meta.outOfStock = core.P.filter((p) => !p.stock).map((p) => p.id); db.save(); };
-
-/* ---------- WhatsApp Cloud API ---------- */
 const mask = (phone) => String(phone).slice(0, -4) + '****';
-async function sendWhatsApp(payload) {
-  if (DRY_RUN || !WA_READY) {
-    const i = payload.interactive;
-    const body = payload.text ? payload.text.body : i ? i.body.text + '  [' + (i.action.buttons ? i.action.buttons.map((b) => b.reply.title).join(' | ') : i.action.button) + ']' : '';
-    console.log('[dry run] to', mask(payload.to) + ':', body.replace(/\n/g, ' / '));
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+/* ---------- products ---------- */
+const productOut = (r) => ({
+  id: r.id, code: r.code, name: r.name, brand: r.brand, sizeValue: Number(r.size_value), sizeUnit: r.size_unit,
+  label: r.label, price: Number(r.price), category: r.category, aliases: r.aliases, inStock: r.in_stock
+});
+const str = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
+
+// Checks a product from the dashboard. Returns { value } or { error }.
+function cleanProduct(input, existing) {
+  const x = Object.assign({}, existing || {}, input || {});
+  const name = str(x.name, 80);
+  if (!name) return { error: 'Product name is required.' };
+  const price = Number(x.price);
+  if (!(price >= 0 && price <= 1e6)) return { error: `Price for "${name}" must be a number between 0 and 10,00,000.` };
+  const sizeUnit = ['g', 'ml', 'pc'].includes(x.sizeUnit) ? x.sizeUnit : 'pc';
+  const sizeValue = Number(x.sizeValue) > 0 ? Math.min(Number(x.sizeValue), 1e7) : 1;
+  const label = str(x.label, 30) || core.sizeLabel(sizeValue, sizeUnit);
+  const code = str(x.code, 40).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  return {
+    value: {
+      code, name, brand: str(x.brand, 60), sizeValue, sizeUnit, label, price: Math.round(price * 100) / 100,
+      category: str(x.category, 40) || 'Other', aliases: str(x.aliases, 300).toLowerCase(), inStock: x.inStock !== false && x.inStock !== 'false'
+    }
+  };
+}
+const MAX_PRODUCTS = 3000;
+
+// Each store's catalog is built once and rebuilt when its products change.
+const catalogs = new Map();
+async function catalog(storeId) {
+  if (!catalogs.has(storeId)) {
+    const r = await q('SELECT * FROM products WHERE store_id = $1 ORDER BY category, name, id', [storeId]);
+    catalogs.set(storeId, core.build(r.rows.map(productOut)));
+  }
+  return catalogs.get(storeId);
+}
+const dropCatalog = (storeId) => catalogs.delete(storeId);
+
+async function insertProduct(client, storeId, p, taken) {
+  let code = p.code;
+  if (!code || taken.has(code)) code = core.makeCode(p.name, p.label, taken);
+  taken.add(code);
+  const r = await client.query(
+    `INSERT INTO products (store_id, code, name, brand, size_value, size_unit, label, price, category, aliases, in_stock)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+    [storeId, code, p.name, p.brand, p.sizeValue, p.sizeUnit, p.label, p.price, p.category, p.aliases, p.inStock]);
+  return r.rows[0];
+}
+async function takenCodes(client, storeId) {
+  const r = await client.query('SELECT code FROM products WHERE store_id = $1', [storeId]);
+  return new Set(r.rows.map((x) => x.code));
+}
+
+/* ---------- stores ---------- */
+const storeOut = (s) => ({ id: s.id, name: s.name, displayPhone: s.display_phone, waPhoneId: s.wa_phone_id || '', active: s.active, createdAt: s.created_at });
+async function getStore(id) {
+  const r = await q('SELECT * FROM stores WHERE id = $1', [id]);
+  return r.rows[0] || null;
+}
+
+/* ---------- orders ---------- */
+const orderOut = (o) => ({
+  no: o.no, phone: o.phone, cust: o.cust, addr: o.addr, items: o.items, mode: o.mode, pay: o.pay, status: o.status,
+  said: o.said || [], test: o.test, createdAt: o.created_at, updatedAt: o.updated_at, lastMsgAt: o.last_msg_at || o.created_at
+});
+const FLOW = { Delivery: ['New', 'Packed', 'Out for delivery', 'Delivered'], Pickup: ['New', 'Packed', 'Ready for pickup', 'Picked up'] };
+
+async function placeOrder(storeId, o, test) {
+  return db.tx(async (client) => {
+    const seq = await client.query('UPDATE stores SET order_seq = order_seq + 1 WHERE id = $1 RETURNING order_seq', [storeId]);
+    const no = seq.rows[0].order_seq;
+    const r = await client.query(
+      `INSERT INTO orders (store_id, no, phone, cust, addr, items, mode, pay, said, test)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [storeId, no, o.phone, o.cust, o.addr, JSON.stringify(o.items), o.mode, o.pay, JSON.stringify(o.said || []), Boolean(test)]);
+    log(`store ${storeId}: new ${test ? 'test ' : ''}order #${no} from ${mask(o.phone)}`);
+    return r.rows[0];
+  });
+}
+
+/* ---------- WhatsApp ---------- */
+function describePayload(p) {
+  const i = p.interactive;
+  if (p.text) return p.text.body;
+  if (!i) return '';
+  return i.body.text + '  [' + (i.action.buttons ? i.action.buttons.map((b) => b.reply.title).join(' | ') : i.action.button) + ']';
+}
+async function sendWhatsApp(store, payload) {
+  if (DRY_RUN || !WA_TOKEN || !store.wa_phone_id) {
+    log(`[not sent] ${store.name} to ${mask(payload.to)}:`, describePayload(payload).replace(/\n/g, ' / '));
     return { dryRun: true };
   }
-  const res = await fetch(`https://graph.facebook.com/${WA_API_VERSION}/${WA_PHONE_ID}/messages`, {
+  const res = await fetch(`https://graph.facebook.com/${WA_API_VERSION}/${store.wa_phone_id}/messages`, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + WA_TOKEN, 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -83,49 +156,89 @@ async function sendWhatsApp(payload) {
   return out;
 }
 
-/* ---------- message reading: Claude first, built-in matcher as backup ---------- */
-async function parseText(text) {
+// Claude first; the built-in matcher if the AI is off or fails.
+async function parseText(cat, text) {
   if (AI_READY) {
-    try { return await ai.parse(text); } catch (err) { console.error('AI parse failed, using built-in matcher:', ai.describeError(err)); }
+    try { return await ai.parse(cat, text); } catch (err) { console.error('AI failed, using the built-in matcher:', ai.describeError(err)); }
   }
-  return core.local(text);
+  return cat.local(text);
 }
 
-function placeOrder(o) {
-  const order = Object.assign({ no: ++db.meta.seq, status: 'New', createdAt: new Date().toISOString() }, o);
-  db.orders.unshift(order);
-  if (db.orders.length > 1000) db.orders.length = 1000;
-  db.save();
-  console.log(order.createdAt, 'new order #' + order.no, 'from', mask(order.phone));
-  return order;
+/* One customer message for one store. send(payload) delivers each reply. */
+async function handleMessage(store, msg, profileName, send, test) {
+  const cat = await catalog(store.id);
+  const r = await q('SELECT * FROM customers WHERE store_id = $1 AND phone = $2', [store.id, msg.from]);
+  const row = r.rows[0];
+  const c = { name: (row && row.name) || '', address: (row && row.address) || '', lastOrder: (row && row.last_order) || null };
+  if (profileName) c.name = str(profileName, 80);
+  const s = (row && row.chat) || {};
+  try {
+    await converse({
+      cat, storeName: store.name, send,
+      parseText: (text) => parseText(cat, text),
+      placeOrder: (o) => placeOrder(store.id, o, test)
+    }, msg, s, c);
+  } finally {
+    const vals = [store.id, msg.from, c.name, c.address, c.lastOrder ? JSON.stringify(c.lastOrder) : null, JSON.stringify(s), new Date()];
+    if (row) await q('UPDATE customers SET name = $3, address = $4, last_order = $5, chat = $6, last_msg_at = $7 WHERE store_id = $1 AND phone = $2', vals);
+    else await q('INSERT INTO customers (store_id, phone, name, address, last_order, chat, last_msg_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', vals);
+  }
 }
 
-const bot = createBot({ core, parseText, db, send: sendWhatsApp, placeOrder, storeName: STORE_NAME });
+// One message at a time per customer, so replies stay in order.
+const queues = new Map();
+function enqueue(key, fn) {
+  const next = (queues.get(key) || Promise.resolve()).then(fn).catch((err) => console.error('message for', key.replace(/\d{4}$/, '****'), 'failed:', err.message));
+  queues.set(key, next);
+  next.then(() => { if (queues.get(key) === next) queues.delete(key); });
+  return next;
+}
+
+const seen = new Set();
+async function onWebhook(body) {
+  for (const entry of body.entry || []) {
+    for (const change of entry.changes || []) {
+      const v = change.value || {};
+      const phoneId = v.metadata && v.metadata.phone_number_id;
+      if (!phoneId || !(v.messages || []).length) continue;
+      const r = await q('SELECT * FROM stores WHERE wa_phone_id = $1', [String(phoneId)]);
+      const store = r.rows[0];
+      if (!store) { log('message for unknown WhatsApp number ID', phoneId, '(add it to a store in the super admin page)'); continue; }
+      if (!store.active) { log(`message for paused store ${store.name}; not answered`); continue; }
+      const names = {};
+      (v.contacts || []).forEach((ct) => { names[ct.wa_id] = ct.profile && ct.profile.name; });
+      for (const msg of v.messages) {
+        if (seen.has(msg.id)) continue; // Meta can deliver a message twice
+        seen.add(msg.id);
+        if (seen.size > 10000) seen.delete(seen.values().next().value);
+        enqueue(store.id + ':' + msg.from, () => handleMessage(store, msg, names[msg.from], (p) => sendWhatsApp(store, p), false));
+      }
+    }
+  }
+}
 
 /* ---------- HTTP helpers ---------- */
 function reply(res, status, body) {
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': ALLOW_ORIGIN,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Key'
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-Id'
   });
   res.end(JSON.stringify(body));
 }
-function readRaw(req) {
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+function readRaw(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = []; let size = 0;
-    req.on('data', (c) => { size += c.length; if (size > 300000) { reject(new Error('Request too large')); req.destroy(); return; } chunks.push(c); });
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new HttpError(413, 'Request too large')); req.destroy(); return; } chunks.push(c); });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
-const json = (raw) => { try { return raw.length ? JSON.parse(raw.toString('utf8')) : {}; } catch (e) { throw new Error('Body is not valid JSON'); } };
-function isAdmin(req) {
-  if (!ADMIN_KEY) return true;
-  const got = Buffer.from(String(req.headers['x-admin-key'] || ''));
-  const want = Buffer.from(ADMIN_KEY);
-  return got.length === want.length && crypto.timingSafeEqual(got, want);
+async function body(req, limit = 100000) {
+  const raw = await readRaw(req, limit);
+  try { return raw.length ? JSON.parse(raw.toString('utf8')) : {}; } catch (e) { throw new HttpError(400, 'Body is not valid JSON'); }
 }
 function signatureOk(req, raw) {
   if (!APP_SECRET) return true;
@@ -133,119 +246,347 @@ function signatureOk(req, raw) {
   const expected = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(raw).digest('hex');
   return sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
 }
-const hits = {};
-function parseAllowed(req) {
-  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const ipOf = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const buckets = {};
+function limited(key, max, windowMs) {
   const now = Date.now();
-  const h = (hits[ip] || []).filter((t) => now - t < 3600e3);
-  hits[ip] = h;
-  if (h.length >= PARSE_LIMIT) return false;
+  const h = (buckets[key] || []).filter((t) => now - t < windowMs);
+  buckets[key] = h;
+  if (h.length >= max) return true;
   h.push(now);
-  return true;
+  return false;
 }
-
-/* ---------- incoming WhatsApp messages: one at a time per customer ---------- */
-const queues = {};
-const seen = new Set();
-function onWebhook(body) {
-  (body.entry || []).forEach((entry) => (entry.changes || []).forEach((change) => {
-    const v = change.value || {};
-    const names = {};
-    (v.contacts || []).forEach((c) => { names[c.wa_id] = c.profile && c.profile.name; });
-    (v.messages || []).forEach((msg) => {
-      if (seen.has(msg.id)) return; // Meta can deliver a message twice
-      seen.add(msg.id);
-      if (seen.size > 5000) seen.delete(seen.values().next().value);
-      const p = msg.from;
-      queues[p] = (queues[p] || Promise.resolve()).then(() => bot.handle(msg, names[p])).catch((err) => console.error('reply to', mask(p), 'failed:', err.message));
-    });
-  }));
+const tokenOf = (req) => (String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i) || [])[1] || '';
+async function needUser(req) {
+  const user = await auth.userFromToken(tokenOf(req));
+  if (!user) throw new HttpError(401, 'Please log in again.');
+  return user;
 }
-
-const FLOW = { Delivery: ['New', 'Packed', 'Out for delivery', 'Delivered'], Pickup: ['New', 'Packed', 'Ready for pickup', 'Picked up'] };
+// The store a request works on: the owner's own store, or the one a super admin picked.
+async function needStore(req, user) {
+  const id = user.role === 'super' ? Number(req.headers['x-store-id']) : user.storeId;
+  if (!id) throw new HttpError(400, 'Choose a store first.');
+  const store = await getStore(id);
+  if (!store) throw new HttpError(404, 'Store not found.');
+  return store;
+}
+const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 /* ---------- routes ---------- */
+async function route(req, res, url) {
+  const parts = url.pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+  const M = req.method;
+  const at = (...p) => p.length === parts.length && p.every((x, i) => x === '*' || x === parts[i]);
+
+  if (M === 'OPTIONS') return reply(res, 204, {});
+  if (M === 'GET' && (at() || at('health'))) {
+    return reply(res, 200, { ok: true, ai: AI_READY, model: ai.MODEL, whatsapp: Boolean(WA_TOKEN), dryRun: DRY_RUN, database: db.isInMemory() ? 'in-memory (data is lost on restart)' : 'postgres' });
+  }
+
+  /* --- WhatsApp webhook --- */
+  if (at('webhook') && M === 'GET') {
+    if (url.searchParams.get('hub.mode') === 'subscribe' && VERIFY_TOKEN && url.searchParams.get('hub.verify_token') === VERIFY_TOKEN) {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      return res.end(url.searchParams.get('hub.challenge') || '');
+    }
+    return reply(res, 403, { error: 'Verify token does not match' });
+  }
+  if (at('webhook') && M === 'POST') {
+    const raw = await readRaw(req, 1e6);
+    if (!signatureOk(req, raw)) return reply(res, 401, { error: 'Bad signature' });
+    reply(res, 200, { ok: true }); // answer Meta at once; replies go out afterwards
+    let parsed; try { parsed = JSON.parse(raw.toString('utf8')); } catch (e) { return; }
+    return onWebhook(parsed).catch((err) => console.error('webhook failed:', err.message));
+  }
+
+  /* --- public demo page --- */
+  if (at('demo', 'parse') && M === 'POST') {
+    if (!AI_READY) return reply(res, 503, { error: 'AI is not set up on the server.' });
+    if (limited('demo:' + ipOf(req), Number(process.env.PARSE_LIMIT_PER_HOUR || 40), 3600e3)) return reply(res, 429, { error: 'Too many messages from this device. Try again later.' });
+    const { text } = await body(req, 5000);
+    if (!text || typeof text !== 'string') return reply(res, 400, { error: 'Send { "text": "..." }' });
+    const cat = core.build(core.SAMPLE);
+    try { return reply(res, 200, cat.dehydrate(await ai.parse(cat, text))); } catch (err) { return reply(res, 502, { error: ai.describeError(err) }); }
+  }
+
+  /* --- login --- */
+  if (at('auth', 'login') && M === 'POST') {
+    if (limited('login:' + ipOf(req), 20, 15 * 60e3)) return reply(res, 429, { error: 'Too many login attempts. Wait 15 minutes and try again.' });
+    const b = await body(req, 5000);
+    const r = await q('SELECT * FROM users WHERE email = $1', [str(b.email, 200).toLowerCase()]);
+    const u = r.rows[0];
+    if (!u || !auth.checkPassword(b.password, u.pw_hash)) return reply(res, 401, { error: 'Email or password is wrong.' });
+    if (u.store_id) {
+      const s = await getStore(u.store_id);
+      if (!s || !s.active) return reply(res, 403, { error: 'This store is paused. Contact your administrator.' });
+    }
+    return reply(res, 200, { token: await auth.createSession(u.id), user: { role: u.role, email: u.email, name: u.name, storeId: u.store_id } });
+  }
+  if (at('auth', 'logout') && M === 'POST') { await auth.endSession(tokenOf(req)); return reply(res, 200, { ok: true }); }
+  if (at('auth', 'me') && M === 'GET') {
+    const user = await needUser(req);
+    const store = user.storeId ? await getStore(user.storeId) : null;
+    if (store && !store.active) throw new HttpError(403, 'This store is paused. Contact your administrator.');
+    return reply(res, 200, { user, store: store ? storeOut(store) : null });
+  }
+  if (at('auth', 'password') && M === 'POST') {
+    const user = await needUser(req);
+    const b = await body(req, 5000);
+    const r = await q('SELECT pw_hash FROM users WHERE id = $1', [user.id]);
+    if (!auth.checkPassword(b.current, r.rows[0].pw_hash)) throw new HttpError(400, 'Your current password is wrong.');
+    if (String(b.next || '').length < 8) throw new HttpError(400, 'The new password needs at least 8 characters.');
+    await q('UPDATE users SET pw_hash = $2 WHERE id = $1', [user.id, auth.hashPassword(b.next)]);
+    return reply(res, 200, { ok: true });
+  }
+
+  /* --- super admin --- */
+  if (parts[0] === 'admin') {
+    const user = await needUser(req);
+    if (user.role !== 'super') throw new HttpError(403, 'Only the super admin can do this.');
+
+    if (at('admin', 'stores') && M === 'GET') {
+      const [stores, owners, prods, ords] = await Promise.all([
+        q('SELECT * FROM stores ORDER BY id'),
+        q("SELECT store_id, email, name FROM users WHERE role = 'owner'"),
+        q('SELECT store_id, in_stock FROM products'),
+        q('SELECT store_id, created_at FROM orders WHERE test = FALSE')
+      ]);
+      const today = new Date().toDateString();
+      return reply(res, 200, {
+        stores: stores.rows.map((s) => {
+          const o = owners.rows.find((x) => x.store_id === s.id);
+          const os = ords.rows.filter((x) => x.store_id === s.id);
+          return Object.assign(storeOut(s), {
+            ownerEmail: o ? o.email : '', ownerName: o ? o.name : '',
+            products: prods.rows.filter((x) => x.store_id === s.id).length,
+            orders: os.length, ordersToday: os.filter((x) => new Date(x.created_at).toDateString() === today).length
+          });
+        })
+      });
+    }
+    if (at('admin', 'stores') && M === 'POST') {
+      const b = await body(req);
+      const name = str(b.name, 80);
+      const email = str(b.ownerEmail, 200).toLowerCase();
+      if (!name) throw new HttpError(400, 'Store name is required.');
+      if (!validEmail(email)) throw new HttpError(400, 'Enter a valid email for the store owner\'s login.');
+      const waPhoneId = str(b.waPhoneId, 40).replace(/\D/g, '') || null;
+      let password = String(b.ownerPassword || '');
+      const generated = !password;
+      if (generated) password = auth.newPassword();
+      if (password.length < 8) throw new HttpError(400, 'The password needs at least 8 characters.');
+      if ((await q('SELECT 1 FROM users WHERE email = $1', [email])).rows.length) throw new HttpError(409, 'That email already has a login.');
+      if (waPhoneId && (await q('SELECT 1 FROM stores WHERE wa_phone_id = $1', [waPhoneId])).rows.length) throw new HttpError(409, 'That WhatsApp phone number ID is already used by another store.');
+      const store = await db.tx(async (client) => {
+        const s = (await client.query('INSERT INTO stores (name, wa_phone_id, display_phone) VALUES ($1, $2, $3) RETURNING *', [name, waPhoneId, str(b.displayPhone, 30)])).rows[0];
+        await client.query("INSERT INTO users (store_id, role, email, name, pw_hash) VALUES ($1, 'owner', $2, $3, $4)", [s.id, email, str(b.ownerName, 80), auth.hashPassword(password)]);
+        if (b.sampleProducts) {
+          const taken = new Set();
+          for (const p of core.SAMPLE) await insertProduct(client, s.id, cleanProduct(p).value, taken);
+        }
+        return s;
+      });
+      log(`super admin created store ${store.id} (${store.name})`);
+      return reply(res, 201, { store: storeOut(store), ownerEmail: email, password: generated ? password : null });
+    }
+    if (at('admin', 'stores', '*') && M === 'PUT') {
+      const store = await getStore(Number(parts[2]));
+      if (!store) throw new HttpError(404, 'Store not found.');
+      const b = await body(req);
+      const name = b.name !== undefined ? str(b.name, 80) : store.name;
+      if (!name) throw new HttpError(400, 'Store name is required.');
+      const waPhoneId = b.waPhoneId !== undefined ? (str(b.waPhoneId, 40).replace(/\D/g, '') || null) : store.wa_phone_id;
+      if (waPhoneId && waPhoneId !== store.wa_phone_id && (await q('SELECT 1 FROM stores WHERE wa_phone_id = $1 AND id <> $2', [waPhoneId, store.id])).rows.length) {
+        throw new HttpError(409, 'That WhatsApp phone number ID is already used by another store.');
+      }
+      const displayPhone = b.displayPhone !== undefined ? str(b.displayPhone, 30) : store.display_phone;
+      const active = b.active !== undefined ? Boolean(b.active) : store.active;
+      const r = await q('UPDATE stores SET name = $2, wa_phone_id = $3, display_phone = $4, active = $5 WHERE id = $1 RETURNING *', [store.id, name, waPhoneId, displayPhone, active]);
+      if (b.ownerEmail !== undefined) {
+        const email = str(b.ownerEmail, 200).toLowerCase();
+        if (!validEmail(email)) throw new HttpError(400, 'Enter a valid email for the store owner\'s login.');
+        if ((await q("SELECT 1 FROM users WHERE email = $1 AND NOT (store_id = $2 AND role = 'owner')", [email, store.id])).rows.length) throw new HttpError(409, 'That email already has a login.');
+        await q("UPDATE users SET email = $2, name = $3 WHERE store_id = $1 AND role = 'owner'", [store.id, email, str(b.ownerName, 80)]);
+      }
+      if (!active) await q("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE store_id = $1)", [store.id]);
+      return reply(res, 200, { store: storeOut(r.rows[0]) });
+    }
+    if (at('admin', 'stores', '*', 'password') && M === 'POST') {
+      const storeId = Number(parts[2]);
+      const b = await body(req, 5000);
+      let password = String(b.password || '');
+      const generated = !password;
+      if (generated) password = auth.newPassword();
+      if (password.length < 8) throw new HttpError(400, 'The password needs at least 8 characters.');
+      const r = await q("UPDATE users SET pw_hash = $2 WHERE store_id = $1 AND role = 'owner' RETURNING id, email", [storeId, auth.hashPassword(password)]);
+      if (!r.rows.length) throw new HttpError(404, 'This store has no owner login.');
+      await q('DELETE FROM sessions WHERE user_id = $1', [r.rows[0].id]);
+      return reply(res, 200, { ownerEmail: r.rows[0].email, password: generated ? password : null });
+    }
+    throw new HttpError(404, 'Not found');
+  }
+
+  /* --- a store's own data --- */
+  if (parts[0] === 'api') {
+    const user = await needUser(req);
+    const store = await needStore(req, user);
+    if (user.role !== 'super' && !store.active) throw new HttpError(403, 'This store is paused. Contact your administrator.');
+    const sid = store.id;
+
+    if (at('api', 'store') && M === 'GET') {
+      return reply(res, 200, { store: storeOut(store), whatsappConnected: Boolean(store.wa_phone_id && WA_TOKEN && !DRY_RUN), ai: AI_READY });
+    }
+
+    if (at('api', 'products') && M === 'GET') {
+      const r = await q('SELECT * FROM products WHERE store_id = $1 ORDER BY category, name, id', [sid]);
+      return reply(res, 200, { products: r.rows.map(productOut) });
+    }
+    if (at('api', 'products') && M === 'POST') {
+      const c = cleanProduct(await body(req));
+      if (c.error) throw new HttpError(400, c.error);
+      const count = (await q('SELECT COUNT(*) AS n FROM products WHERE store_id = $1', [sid])).rows[0].n;
+      if (Number(count) >= MAX_PRODUCTS) throw new HttpError(400, `A store can have up to ${MAX_PRODUCTS} products.`);
+      const row = await db.tx(async (client) => insertProduct(client, sid, c.value, await takenCodes(client, sid)));
+      dropCatalog(sid);
+      return reply(res, 201, { product: productOut(row) });
+    }
+    if (at('api', 'products', 'import') && M === 'POST') {
+      const b = await body(req, 3e6);
+      const rows = Array.isArray(b.products) ? b.products : [];
+      if (!rows.length) throw new HttpError(400, 'No products to import.');
+      if (rows.length > MAX_PRODUCTS) throw new HttpError(400, `Import up to ${MAX_PRODUCTS} products at a time.`);
+      const clean = [];
+      for (let i = 0; i < rows.length; i++) {
+        const c = cleanProduct(rows[i]);
+        if (c.error) throw new HttpError(400, `Row ${i + 2}: ${c.error}`);
+        clean.push(c.value);
+      }
+      const result = await db.tx(async (client) => {
+        const existing = (await client.query('SELECT * FROM products WHERE store_id = $1', [sid])).rows;
+        const byCode = new Map(existing.map((r) => [r.code, r]));
+        const taken = new Set(byCode.keys());
+        let added = 0, updated = 0;
+        for (const p of clean) {
+          const old = p.code && byCode.get(p.code);
+          if (old) {
+            await client.query('UPDATE products SET name=$2, brand=$3, size_value=$4, size_unit=$5, label=$6, price=$7, category=$8, aliases=$9, in_stock=$10 WHERE id=$1',
+              [old.id, p.name, p.brand, p.sizeValue, p.sizeUnit, p.label, p.price, p.category, p.aliases, p.inStock]);
+            updated++;
+          } else {
+            if (taken.size >= MAX_PRODUCTS) throw new HttpError(400, `A store can have up to ${MAX_PRODUCTS} products.`);
+            await insertProduct(client, sid, p, taken);
+            added++;
+          }
+        }
+        return { added, updated };
+      });
+      dropCatalog(sid);
+      return reply(res, 200, result);
+    }
+    if (at('api', 'products', 'sample') && M === 'POST') {
+      const added = await db.tx(async (client) => {
+        const taken = await takenCodes(client, sid);
+        let n = 0;
+        for (const p of core.SAMPLE) { if (!taken.has(p.code)) { await insertProduct(client, sid, cleanProduct(p).value, taken); n++; } }
+        return n;
+      });
+      dropCatalog(sid);
+      return reply(res, 200, { added });
+    }
+    if (at('api', 'products', '*') && (M === 'PUT' || M === 'DELETE')) {
+      const r0 = await q('SELECT * FROM products WHERE id = $1 AND store_id = $2', [Number(parts[2]), sid]);
+      const old = r0.rows[0];
+      if (!old) throw new HttpError(404, 'Product not found.');
+      if (M === 'DELETE') {
+        await q('DELETE FROM products WHERE id = $1', [old.id]);
+        dropCatalog(sid);
+        return reply(res, 200, { ok: true });
+      }
+      const c = cleanProduct(Object.assign({}, await body(req), { code: old.code }), productOut(old));
+      if (c.error) throw new HttpError(400, c.error);
+      const p = c.value;
+      const r = await q('UPDATE products SET name=$2, brand=$3, size_value=$4, size_unit=$5, label=$6, price=$7, category=$8, aliases=$9, in_stock=$10 WHERE id=$1 RETURNING *',
+        [old.id, p.name, p.brand, p.sizeValue, p.sizeUnit, p.label, p.price, p.category, p.aliases, p.inStock]);
+      dropCatalog(sid);
+      return reply(res, 200, { product: productOut(r.rows[0]) });
+    }
+
+    if (at('api', 'orders') && M === 'GET') {
+      const r = await q(
+        `SELECT o.*, c.last_msg_at FROM orders o
+           LEFT JOIN customers c ON c.store_id = o.store_id AND c.phone = o.phone
+          WHERE o.store_id = $1 ORDER BY o.created_at DESC LIMIT 300`, [sid]);
+      return reply(res, 200, { orders: r.rows.map(orderOut) });
+    }
+    if (at('api', 'orders', '*', 'status') && M === 'POST') {
+      const { status } = await body(req, 5000);
+      const r0 = await q('SELECT * FROM orders WHERE store_id = $1 AND no = $2', [sid, Number(parts[2])]);
+      const order = r0.rows[0];
+      if (!order) throw new HttpError(404, 'Order not found.');
+      if (!(FLOW[order.mode] || FLOW.Pickup).concat('Cancelled').includes(status)) throw new HttpError(400, 'Unknown status for this order.');
+      const r = await q('UPDATE orders SET status = $2, updated_at = $3 WHERE id = $1 RETURNING *', [order.id, status, new Date()]);
+      const updated = r.rows[0];
+      const message = statusText(store.name, updated);
+      let sent = false, error = null;
+      if (message && !updated.test) {
+        try { const out = await sendWhatsApp(store, { messaging_product: 'whatsapp', to: updated.phone, type: 'text', text: { body: message } }); sent = !out.dryRun; } catch (err) { error = err.message; }
+      }
+      return reply(res, 200, { order: orderOut(updated), message, sent, error });
+    }
+
+    // Try the store's bot without WhatsApp. Replies come back instead of being sent.
+    if (at('api', 'bot-test') && M === 'POST') {
+      if (limited('test:' + user.id, 120, 3600e3)) throw new HttpError(429, 'That is a lot of test messages. Try again in a while.');
+      const b = await body(req, 5000);
+      const phone = 'test-' + user.id;
+      if (b.reset) { await q('DELETE FROM customers WHERE store_id = $1 AND phone = $2', [sid, phone]); return reply(res, 200, { messages: [] }); }
+      const msg = b.tap
+        ? { from: phone, type: 'interactive', interactive: { button_reply: { id: str(b.tap, 100) } } }
+        : { from: phone, type: 'text', text: { body: str(b.text, 1000) } };
+      const out = [];
+      await enqueue(sid + ':' + phone, () => handleMessage(store, msg, user.name || 'Test', async (p) => { out.push(p); return {}; }, true));
+      return reply(res, 200, { messages: out });
+    }
+    throw new HttpError(404, 'Not found');
+  }
+
+  throw new HttpError(404, 'Not found');
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  const route = req.method + ' ' + url.pathname.replace(/\/+$/, '');
   try {
-    if (req.method === 'OPTIONS') return reply(res, 204, {});
-
-    if (route === 'GET ' || route === 'GET /health') {
-      return reply(res, 200, { ok: true, store: STORE_NAME, ai: AI_READY, model: ai.MODEL, whatsapp: WA_READY, dryRun: DRY_RUN, adminKey: Boolean(ADMIN_KEY), orders: db.orders.length });
-    }
-
-    if (route === 'POST /parse') {
-      if (!AI_READY) return reply(res, 503, { error: 'AI is not set up on the server (ANTHROPIC_API_KEY missing).' });
-      if (!parseAllowed(req)) return reply(res, 429, { error: 'Too many messages from this device. Try again later.' });
-      const { text } = json(await readRaw(req));
-      if (!text || typeof text !== 'string') return reply(res, 400, { error: 'Send { "text": "..." }' });
-      try {
-        return reply(res, 200, core.dehydrate(await ai.parse(text)));
-      } catch (err) {
-        return reply(res, 502, { error: ai.describeError(err) });
-      }
-    }
-
-    if (route === 'GET /webhook') {
-      if (url.searchParams.get('hub.mode') === 'subscribe' && VERIFY_TOKEN && url.searchParams.get('hub.verify_token') === VERIFY_TOKEN) {
-        res.writeHead(200, { 'Content-Type': 'text/plain' });
-        return res.end(url.searchParams.get('hub.challenge') || '');
-      }
-      return reply(res, 403, { error: 'Verify token does not match' });
-    }
-    if (route === 'POST /webhook') {
-      const raw = await readRaw(req);
-      if (!signatureOk(req, raw)) return reply(res, 401, { error: 'Bad signature' });
-      reply(res, 200, { ok: true }); // answer Meta at once; replies go out afterwards
-      return onWebhook(json(raw));
-    }
-
-    // Everything below is for the owner's dashboard.
-    if (!isAdmin(req)) return reply(res, 401, { error: 'Wrong or missing server key' });
-
-    if (route === 'GET /orders') {
-      const customers = db.customers;
-      return reply(res, 200, { orders: db.orders.slice(0, 200).map((o) => Object.assign({}, o, { lastMsgAt: (customers[o.phone] || {}).lastMsgAt || o.createdAt })) });
-    }
-    if (route === 'POST /orders/status') {
-      const { no, status } = json(await readRaw(req));
-      const order = db.orders.find((o) => o.no === Number(no));
-      if (!order) return reply(res, 404, { error: 'No such order' });
-      const allowed = (FLOW[order.mode] || FLOW.Pickup).concat('Cancelled');
-      if (!allowed.includes(status)) return reply(res, 400, { error: 'Unknown status for this order' });
-      order.status = status;
-      order.updatedAt = new Date().toISOString();
-      db.save();
-      let notified = false, error = null;
-      const msg = bot.statusText(order);
-      if (msg) {
-        try { await bot.text(order.phone, msg); notified = true; } catch (err) {
-          error = err.message;
-          console.error('status message to', mask(order.phone), 'failed:', err.message);
-        }
-      }
-      return reply(res, 200, { order, notified, error, dryRun: DRY_RUN || !WA_READY });
-    }
-    if (route === 'GET /products') {
-      return reply(res, 200, { products: core.P.map((p) => ({ id: p.id, stock: p.stock })) });
-    }
-    if (route === 'POST /products/stock') {
-      const { id, stock } = json(await readRaw(req));
-      if (!core.has(core.byId, String(id))) return reply(res, 404, { error: 'No such product' });
-      core.byId[id].stock = Boolean(stock);
-      saveStock();
-      return reply(res, 200, { id, stock: core.byId[id].stock });
-    }
-    return reply(res, 404, { error: 'Not found' });
+    await route(req, res, url);
   } catch (err) {
-    if (!res.headersSent) reply(res, 400, { error: err.message });
+    const status = err.status || 500;
+    if (status === 500) console.error(req.method, url.pathname, 'failed:', err);
+    if (!res.headersSent) reply(res, status, { error: status === 500 ? 'Something went wrong on the server.' : err.message });
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`${STORE_NAME} ordering server on port ${PORT}`);
-  console.log('  AI:       ', AI_READY ? 'on (' + ai.MODEL + ')' : 'off (set ANTHROPIC_API_KEY); using the built-in matcher');
-  console.log('  WhatsApp: ', WA_READY ? (DRY_RUN ? 'configured, DRY_RUN on (replies are printed, not sent)' : 'live') : 'not configured (replies are printed here)');
-  console.log('  Server key:', ADMIN_KEY ? 'required' : 'not set (anyone can open the dashboard routes)');
-});
+/* ---------- start ---------- */
+(async () => {
+  await db.init();
+  // The super admin login comes from SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD.
+  let email = str(process.env.SUPER_ADMIN_EMAIL, 200).toLowerCase();
+  let password = process.env.SUPER_ADMIN_PASSWORD || '';
+  if (!email && db.isInMemory()) { email = 'admin@local.test'; password = password || auth.newPassword(); console.log(`\n  Local super admin login: ${email} / ${password}\n`); }
+  if (email && password) {
+    const r = await q('SELECT id FROM users WHERE email = $1', [email]);
+    if (!r.rows.length) {
+      await q("INSERT INTO users (store_id, role, email, name, pw_hash) VALUES (NULL, 'super', $1, 'Super admin', $2)", [email, auth.hashPassword(password)]);
+      log('created the super admin login for', email);
+    } else if (process.env.SUPER_ADMIN_RESET === '1') {
+      await q("UPDATE users SET pw_hash = $2, role = 'super', store_id = NULL WHERE id = $1", [r.rows[0].id, auth.hashPassword(password)]);
+      log('reset the super admin password for', email);
+    }
+  } else if (!(await q("SELECT 1 FROM users WHERE role = 'super'")).rows.length) {
+    console.warn('No super admin yet: set SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD and restart.');
+  }
+  server.listen(PORT, () => {
+    console.log(`Store ordering server on port ${PORT}`);
+    console.log('  Database: ', db.isInMemory() ? 'in-memory (set DATABASE_URL to keep data)' : 'Postgres');
+    console.log('  AI:       ', AI_READY ? 'on (' + ai.MODEL + ')' : 'off (set ANTHROPIC_API_KEY); using the built-in matcher');
+    console.log('  WhatsApp: ', WA_TOKEN ? (DRY_RUN ? 'token set, DRY_RUN on (replies are printed, not sent)' : 'live') : 'no WA_TOKEN (replies are printed here)');
+  });
+})().catch((err) => { console.error('Could not start:', err); process.exit(1); });

@@ -1,5 +1,14 @@
-# Render blueprint for the ordering server. Render > New > Blueprint > pick this repo.
-# It asks for ANTHROPIC_API_KEY and ADMIN_KEY. Add the WhatsApp keys later under Environment.
+# Render blueprint: the ordering server plus its Postgres database.
+# Render > New > Blueprint > pick this repo. It asks for the values marked sync: false.
+# Add the WhatsApp settings later under the service's Environment tab (see README).
+databases:
+  - name: store-ordering-db
+    # The free database expires 30 days after it is created. Switch to a paid plan
+    # (for example basic-256mb) before real stores rely on it.
+    plan: free
+    databaseName: storeordering
+    user: storeordering
+
 services:
   - type: web
     name: store-ordering-bot
@@ -9,17 +18,19 @@ services:
     startCommand: node server/server.js
     healthCheckPath: /health
     envVars:
-      - key: ANTHROPIC_API_KEY
+      - key: DATABASE_URL
+        fromDatabase:
+          name: store-ordering-db
+          property: connectionString
+      - key: SUPER_ADMIN_EMAIL
         sync: false
-      - key: ADMIN_KEY
+      - key: SUPER_ADMIN_PASSWORD
+        sync: false
+      - key: ANTHROPIC_API_KEY
         sync: false
       - key: AI_MODEL
         value: claude-opus-5-5
-      - key: STORE_NAME
-        value: Sharma General Store
       - key: ALLOW_ORIGIN
         value: https://julianniki-cyber.github.io
       - key: PARSE_LIMIT_PER_HOUR
         value: "40"
-      - key: DRY_RUN
-        value: "1"

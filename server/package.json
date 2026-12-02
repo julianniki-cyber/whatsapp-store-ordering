@@ -9,7 +9,9 @@
     "dry-run": "DRY_RUN=1 node server.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.14.0"
+    "@anthropic-ai/sdk": "^1.14.0",
+    "pg": "^8.23.1",
+    "pg-mem": "^3.0.14"
   },
   "engines": {
     "node": ">=18"

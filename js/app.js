@@ -7,7 +7,7 @@
 new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true});
 
 {
-const {P,byId,has,local,hydrate}=StoreCore;
+const {P,byId,has,local,hydrate}=StoreCore.build(StoreCore.SAMPLE);
 /* placeholder product pictures; the real store uploads its own photos */
 const VIS={atta5:['bag','#d9a441','ATTA'],atta10:['bag','#c98a2e','ATTA'],sugar1:['bag','#e9e4d8','SUGAR'],rice5:['bag','#7a3b2e','RICE'],sonam:['bag','#3d7a4f','RICE'],toor:['bag','#e0b030','DAL'],moong:['bag','#6aa84f','DAL'],salt:['bag','#2f6fb5','SALT'],oil:['bottle','#f2c230','OIL'],mustard:['bottle','#b8860b','OIL'],ghee:['jar','#f0c75e','GHEE'],milk500:['pouch','#4a8fd8','MILK'],milk1:['pouch','#e0a526','MILK'],curd:['cup','#f4f1e8','DAHI'],paneer:['block','#f6f3ea','PANEER'],butter:['block','#f5d04c','BUTTER'],eggs:['tray','#cbb89a',''],bread:['loaf','#c98c4a','BREAD'],maggi1:['pack','#f2c200','NOODLES'],maggi4:['pack','#e0a800','4 PACK'],parleg:['pack','#f3d36b','BISCUIT'],goodday:['pack','#e6a23c','COOKIES'],lays:['pack','#2e7bd6','CHIPS'],tea:['box','#9b2a2f','TEA'],coffee:['jar','#5a3a28','COFFEE'],coke:['bottle','#8a1c2b','COLA'],onion:['veg','#a8456b',''],potato:['veg','#c9a46a',''],tomato:['veg','#e2412f',''],banana:['banana','#f2d03b',''],lux:['bar','#e58fb0','SOAP'],dettol:['bar','#2e8b57','SOAP'],colgate:['tube','#c93a3a','PASTE'],shampoo:['bottle','#4fb3d9','SHAMPOO'],surf:['bag','#2a5bd7','POWDER'],vim:['bar','#9acd32','DISH'],harpic:['bottle','#1f4fa3','CLEANER']};
 const LY={bag:40,bottle:44,jar:42,pouch:40,cup:42,block:42,loaf:42,pack:35,box:38,bar:38,tube:35};
@@ -55,7 +55,7 @@ let srv=null; // 'up' once the server says its AI is ready
 const fetchT=(url,opt={},ms=20000)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);return fetch(url,{...opt,signal:c.signal}).finally(()=>clearTimeout(t))};
 async function ai(text){
  if(srv==='up'){
-  const r=await fetchT(CFG.serverUrl+'/parse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})},45000);
+  const r=await fetchT(CFG.serverUrl+'/demo/parse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})},45000);
   const j=await r.json().catch(()=>({}));
   if(!r.ok)throw Object.assign(new Error(j.error||'Server error'),{code:r.status===429?'rate_limited':'server'});
   return hydrate(j);
@@ -230,7 +230,7 @@ function renderDash(){
  const td=orders.filter(o=>o.day==='today');
  const st=[['New orders',orders.filter(o=>o.status==='New').length],['Packed, waiting',orders.filter(o=>o.status==='Packed').length],['Out or ready',orders.filter(o=>/Out|Ready/.test(o.status)).length],["Today's sales",inr(td.reduce((s,o)=>s+total(o.items),0))]];
  $('stats').innerHTML=st.map(([l,v])=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`).join('');
- $('olist').innerHTML=orders.map(o=>`<button class="oitem${o.no===sel?' sel':''}${o.fresh?' fresh':''}" data-no="${o.no}"><span class="on">#${o.no} · ${esc(o.cust)}</span><span class="pill" data-t="${tone(o.status)}">${esc(o.status)}</span><span class="om">${o.live?'WhatsApp · ':'Demo · '}${esc(o.time)} · ${o.items.length} items · ${esc(o.pay)}</span><b class="ot">${inr(total(o.items))}</b></button>`).join('');
+ $('olist').innerHTML=orders.map(o=>`<button class="oitem${o.no===sel?' sel':''}${o.fresh?' fresh':''}" data-no="${o.no}"><span class="on">#${o.no} · ${esc(o.cust)}</span><span class="pill" data-t="${tone(o.status)}">${esc(o.status)}</span><span class="om">${esc(o.time)} · ${o.items.length} items · ${esc(o.pay)}</span><b class="ot">${inr(total(o.items))}</b></button>`).join('');
  orders.forEach(o=>o.fresh=false);renderDetail();
 }
 function renderDetail(){
@@ -250,13 +250,6 @@ $('olist').addEventListener('click',e=>{const b=e.target.closest('.oitem');if(!b
 $('odet').addEventListener('change',e=>{const k=e.target.dataset.k;if(k==null)return;const o=orders.find(x=>x.no===sel);o.chk.has(+k)?o.chk.delete(+k):o.chk.add(+k);renderDetail()});
 $('odet').addEventListener('click',async e=>{
  const o=orders.find(x=>x.no===sel);if(!o)return;
- if(e.target.id==='adv'&&o.live){
-  const fl=FLOW[o.mode],next=fl[fl.indexOf(o.status)+1];e.target.disabled=true;e.target.textContent='Updating…';
-  try{const r=await api('/orders/status',{no:o.no,status:next});o.status=String(r.order.status);if(o.status==='Packed')o.items.forEach((_,k)=>o.chk.add(k));
-   toast(r.notified?(r.dryRun?`Update for ${o.cust} printed in the server log (dry run)`:`WhatsApp update sent to ${o.cust}`):r.error?`Saved, but WhatsApp did not send: ${r.error}`:'Status saved')}
-  catch(err){toast('Could not update: '+err.message)}
-  renderDash();return;
- }
  if(e.target.id==='adv'){
   const fl=FLOW[o.mode];o.status=fl[fl.indexOf(o.status)+1];if(o.status==='Packed')o.items.forEach((_,k)=>o.chk.add(k));renderDash();
   const paid=/^Paid/.test(o.pay);
@@ -271,10 +264,7 @@ function renderProducts(){
  const q=$('psearch').value.toLowerCase().trim();
  $('ptbody').innerHTML=P.filter(p=>!q||p.name.toLowerCase().includes(q)||p.toks.some(k=>k.startsWith(q))).map(p=>`<tr><td class="ptd">${pic(p,40)}</td><td>${esc(p.name)}</td><td>${esc(p.label)}</td><td class="al">${esc(p.al.split(' ').slice(0,5).join(', '))}</td><td class="num">${inr(p.price)}</td><td><label class="sw"><input type="checkbox" data-id="${p.id}"${p.stock?' checked':''}><span>${p.stock?'In stock':'Out of stock'}</span></label></td></tr>`).join('');
 }
-$('ptbody').addEventListener('change',async e=>{const p=byId[e.target.dataset.id];if(!p)return;p.stock=e.target.checked;renderProducts();renderSheet();
- if(!liveTimer)return toast(`${p.name} marked ${p.stock?'in stock':'out of stock'}`);
- try{await api('/products/stock',{id:p.id,stock:p.stock});toast(`${p.name} marked ${p.stock?'in stock':'out of stock'} for WhatsApp customers too`)}
- catch(err){p.stock=!p.stock;renderProducts();renderSheet();toast('Could not save on the server: '+err.message)}});
+$('ptbody').addEventListener('change',e=>{const p=byId[e.target.dataset.id];if(!p)return;p.stock=e.target.checked;renderProducts();renderSheet();toast(`${p.name} marked ${p.stock?'in stock':'out of stock'}`)});
 $('psearch').addEventListener('input',renderProducts);
 function showTab(t){document.querySelectorAll('.tabs button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===t)));$('vOrders').hidden=t!=='orders';$('stats').hidden=t!=='orders';$('vProducts').hidden=t!=='products';if(t==='products')renderProducts()}
 document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b)showTab(b.dataset.tab)});
@@ -282,40 +272,6 @@ let tt;function toast(t){const el=$('toast');el.textContent=t;el.classList.add('
 const aiOn=()=>srv==='up'||!!sample;
 let aiWait=true;
 function setAI(){const t=$('aiT'),on=aiOn();t.disabled=!on;if(!on)t.checked=false;$('aiL').textContent=!on?(aiWait?'Connecting to Claude AI… (the built-in matcher works meanwhile)':'Using the built-in matcher (Claude AI is not available right now)'):t.checked?'Understanding messages with Claude AI'+(srv==='up'?'':' (in Claude)'):'Using the built-in matcher (tick to use Claude AI)'}
-/* ---------- live orders from the server (real WhatsApp customers) ---------- */
-let liveKey='',liveTimer=null;try{liveKey=localStorage.getItem('wso-key')||''}catch(_){}
-async function api(path,body){
- const r=await fetchT(CFG.serverUrl+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Admin-Key':liveKey},body:body?JSON.stringify(body):undefined},70000);
- const j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(j.error||'Server error '+r.status),{status:r.status});return j;
-}
-function fromServer(o){
- const d=new Date(o.createdAt),today=d.toDateString()===new Date().toDateString();
- return {no:o.no,cust:String(o.cust||'WhatsApp customer'),phone:'+'+String(o.phone||''),addr:String(o.addr||''),items:(o.items||[]).filter(i=>has(byId,i.id)),mode:o.mode==='Delivery'?'Delivery':'Pickup',pay:String(o.pay||''),status:String(o.status||'New'),
-  time:today?d.toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}).toLowerCase():d.toLocaleDateString('en-IN',{day:'numeric',month:'short'}),said:(o.said||[]).map(String),win:Date.parse(o.lastMsgAt||o.createdAt)+24*H,day:today?'today':'earlier',chk:new Set(),live:true};
-}
-function setLive(msg,connected){$('liveS').textContent=msg;$('liveF').hidden=!!connected;$('liveOff').hidden=!connected}
-async function pullLive(first){
- try{
-  const {orders:list}=await api('/orders');
-  const old=new Map(orders.filter(o=>o.live).map(o=>[o.no,o]));
-  const fresh=list.map(fromServer).map(o=>{const p=old.get(o.no);if(p)o.chk=p.chk;else if(!first){o.fresh=true;toast(`New WhatsApp order #${o.no} from ${o.cust}`)}return o});
-  orders=[...fresh,...orders.filter(o=>!o.live)];
-  if(first&&fresh.length)sel=fresh[0].no;
-  setLive(`Connected to the server. ${fresh.length} real WhatsApp order${fresh.length===1?'':'s'}, listed above the samples. Checks every 15 seconds.`,true);renderDash();
- }catch(e){
-  if(e.status===401){stopLive();setLive('That server key was not accepted.')}
-  else setLive('Could not reach the server: '+e.message+'. Retrying.',true);
- }
-}
-async function startLive(){
- setLive('Connecting… (a sleeping free server can take up to a minute to wake)');
- try{const {products}=await api('/products');products.forEach(x=>{if(has(byId,x.id))byId[x.id].stock=!!x.stock});renderProducts();renderSheet()}catch(e){if(e.status===401){setLive('That server key was not accepted.');return}setLive('Could not reach the server: '+e.message);return}
- try{localStorage.setItem('wso-key',liveKey)}catch(_){}
- await pullLive(true);clearInterval(liveTimer);liveTimer=setInterval(()=>pullLive(false),15000);
-}
-function stopLive(){clearInterval(liveTimer);liveTimer=null;orders=orders.filter(o=>!o.live);if(!orders.some(o=>o.no===sel))sel=orders[0]?orders[0].no:null;renderDash();setLive('Showing sample orders only.')}
-$('liveF').addEventListener('submit',e=>{e.preventDefault();liveKey=$('liveK').value.trim();$('liveK').value='';startLive()});
-$('liveOff').addEventListener('click',()=>{try{localStorage.removeItem('wso-key')}catch(_){}liveKey='';stopLive()});
 $('aiT').addEventListener('change',setAI);
 $('comp').addEventListener('submit',e=>{e.preventDefault();const v=$('inp').value;$('inp').value='';handle(v)});
 const TRIES=['2 kg sugar, 5kg aata, 1 dozen eggs','milk and 2 maggi','dettol soap, 1 kg pyaz','tel 1 litre, chawal','same as last time','remove eggs'];
@@ -332,5 +288,4 @@ renderDash();setAI();
  aiWait=false;if(aiOn())$('aiT').checked=true;setAI();
  await viaServer;if(aiOn())$('aiT').checked=true;setAI();
 })();
-if(CFG.serverUrl&&liveKey)startLive();else setLive('Showing sample orders only.');
 }

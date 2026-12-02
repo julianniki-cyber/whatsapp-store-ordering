@@ -1,76 +1,87 @@
 # WhatsApp Store Ordering
 
-AI ordering over WhatsApp for a departmental store.
+AI ordering over WhatsApp for many stores, run by one super admin.
 
-- **Web demo** (`index.html`): on the left, a customer's WhatsApp chat. They type a shopping list in English, Hindi or Hinglish, and the assistant builds the cart. On the right, the store owner's dashboard, with orders, packing lists, status updates and stock.
-- **Ordering server** (`server/`): the real thing. Customers message the store's WhatsApp number, Claude reads their list, and the bot takes them through cart, delivery or pickup, address and payment choice. Orders appear on the dashboard; when the owner marks an order packed or out for delivery, the customer gets a WhatsApp message.
+- **You (super admin)** create stores in **Store Desk**, give each store owner a login, and connect each store's WhatsApp number.
+- **Each store owner** logs in to Store Desk to add their products, prices and stock, see their orders, pack them and move them along.
+- **Each store's WhatsApp bot** uses that store's own products. Customers type a list in English, Hindi or Hinglish; Claude reads it; the bot builds the cart and takes them through delivery or pickup, address and payment choice. The order appears on that store's dashboard, and the customer gets a WhatsApp message when the store marks it packed, out for delivery or ready.
 
-The store, products, prices and sample orders are sample data. Products live in `shared/store-core.js`.
+| Page | Address | Who |
+| --- | --- | --- |
+| Store Desk | `/app/` | Super admin and store owners (login) |
+| Demo | `/` (index.html) | Anyone: a sample store with a pretend WhatsApp chat, for showing the idea |
 
 ## Folder structure
 
 ```
 whatsapp-store-ordering/
-├── index.html            web demo and owner dashboard
-├── css/styles.css
-├── js/
-│   ├── config.js         address of the ordering server
-│   └── app.js            chat demo and dashboard
-├── shared/store-core.js  product catalog and built-in message matcher (used by the page and the server)
+├── index.html, js/app.js   public demo (sample store)
+├── app/                    Store Desk: login, super admin, store dashboard
+├── css/styles.css          shared styles
+├── js/config.js            address of the ordering server
+├── shared/store-core.js    catalog + built-in message matcher (page and server), sample products
 ├── server/
-│   ├── server.js         HTTP server: /parse, /webhook, /orders, /products, /health
-│   ├── bot.js            the WhatsApp ordering conversation
-│   ├── ai-parse.js       reads shopping messages with Claude
-│   └── .env.example      settings
-└── render.yaml           one-click hosting on Render
+│   ├── server.js           HTTP API, WhatsApp webhook, logins
+│   ├── bot.js              the WhatsApp ordering conversation
+│   ├── ai-parse.js         reads shopping messages with Claude
+│   ├── db.js               Postgres tables
+│   └── auth.js             passwords and login sessions
+└── render.yaml             Render blueprint: server + Postgres
 ```
 
-## How it works
+## Store Desk
 
-| Piece | What it does |
-| --- | --- |
-| Message reading | Claude maps "2 kilo cheeni, ek darjan ande, doodh" to products and pack counts, asks when an item is ambiguous ("Which milk?"), and offers a substitute when something is out of stock. If the AI is unavailable, the built-in matcher in `shared/store-core.js` takes over. |
-| WhatsApp bot | Reply buttons (max 3) and list messages (max 10 rows) as WhatsApp allows. Accepts carts sent from the WhatsApp catalog when product IDs in Meta Commerce Manager match the IDs in `store-core.js`. Remembers each customer's address and last order ("same as last time"). |
-| Payments | Cash on delivery, UPI on delivery, or pay at store. Paying inside WhatsApp needs a Razorpay/PayU account and is a later step. |
-| Dashboard | Enter the server key in the dashboard to see real orders (refreshed every 15 seconds), tick items while packing, move orders along (the customer is messaged), and switch products in or out of stock for the bot. |
+**Super admin** (log in with `SUPER_ADMIN_EMAIL` / `SUPER_ADMIN_PASSWORD`):
+- **Add a store**: name, phone shown to customers, WhatsApp phone number ID, owner's name and login email. Leave the password empty to have one made. Optionally start the store with sample grocery products. The login details appear once, with a copy button, to send to the owner.
+- **Open** any store's dashboard, **Edit** its details, give the owner a **New password**, or **Pause** a store (owner logged out, bot stops answering, data kept).
+
+**Store owner**:
+- **Orders**: new WhatsApp orders appear within 15 seconds. Tick items while packing, then mark the order packed, out for delivery / ready for pickup, delivered, or cancel it. Each step messages the customer.
+- **Products**: add, edit, delete, switch in or out of stock, or import a CSV (download the template). "Words customers use" (Hindi names, spellings) helps the bot understand messages.
+- **Test the bot**: a WhatsApp-style chat running the store's real bot with its products, without WhatsApp. Test orders are marked Test.
+- **Settings**: store details and change password.
 
 ## Run it on your computer
 
-1. Open this folder in VS Code and open `index.html` with **Live Server**. The demo works on its own with the built-in matcher.
-2. For Claude AI and the bot: `cd server`, copy `.env.example` to `.env`, add `ANTHROPIC_API_KEY` (console.anthropic.com > API keys), then `npm install` and `npm start`. The page on `localhost` finds the server at `http://localhost:8787` automatically.
-
-With `DRY_RUN=1` (or no WhatsApp keys) the bot prints its replies in the terminal instead of sending them.
+1. `cd server`, then `npm install`, then `npm start`. With no `DATABASE_URL` it uses a temporary in-memory database and prints a local super admin login.
+2. Open the folder with VS Code **Live Server** and go to `/app/`. On `localhost` the pages find the server at `http://localhost:8787`.
+3. Optional: put `ANTHROPIC_API_KEY` in `server/.env` (copy `.env.example`) so Claude reads messages. Without it the built-in matcher is used.
 
 ## Put it online
 
-**Website (GitHub Pages):** served from the `main` branch of this repo at `https://julianniki-cyber.github.io/whatsapp-store-ordering/`.
+**Pages (GitHub Pages):** `https://julianniki-cyber.github.io/whatsapp-store-ordering/app/` (Store Desk) and `/` (demo), served from `main`.
 
-**Server (Render, free plan):**
+**Server and database (Render):**
 
-1. Render > **New > Blueprint** > pick this repo. `render.yaml` sets everything up.
-2. Render asks for `ANTHROPIC_API_KEY` and `ADMIN_KEY` (the dashboard's server key; choose a long password).
-3. If Render gives the service a different address than `https://store-ordering-bot.onrender.com`, put that address in `js/config.js` and push.
+1. Render > **New > Blueprint** > pick this repo. It creates the `store-ordering-bot` web service and the `store-ordering-db` Postgres database.
+2. Render asks for `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` (your login) and `ANTHROPIC_API_KEY`.
+3. If the service address is not `https://store-ordering-bot.onrender.com`, put the real one in `js/config.js` and push.
 
-The free plan sleeps after 15 idle minutes (the first message after that takes up to a minute) and **loses saved orders when it restarts**. For a real store, use a paid plan with a persistent disk mounted at `server/data`, or a small VPS.
+Plans: Render's **free Postgres expires after 30 days**; move it to a paid plan (from about $7/month) before stores depend on it. The free web service sleeps after 15 idle minutes, so the first message after a quiet spell takes up to a minute; a paid instance (from about $7/month) stays awake, which matters for a WhatsApp bot.
 
-Visitors to the web demo get 40 AI messages an hour (`PARSE_LIMIT_PER_HOUR`).
+## Connect WhatsApp (one Meta app for all stores)
 
-## Connect the store's WhatsApp number
+Once:
+1. In Meta for Developers, create an app with **WhatsApp** under your Meta Business account.
+2. In Business Settings > **System users**, create a system user with access to the WhatsApp account, and generate a permanent token with `whatsapp_business_messaging` and `whatsapp_business_management`.
+3. On Render > Environment, add `WA_TOKEN`, `WA_VERIFY_TOKEN` (any secret phrase) and `WA_APP_SECRET` (Meta app > Settings > Basic).
+4. In Meta > WhatsApp > Configuration > Webhook: callback URL `https://YOUR-SERVER/webhook`, the same verify token, and subscribe to **messages**.
 
-1. In Meta for Developers, create an app with **WhatsApp**, add the store's number, and create a permanent access token (System user in Business Settings).
-2. On Render > Environment, add `WA_TOKEN`, `WA_PHONE_NUMBER_ID`, `WA_VERIFY_TOKEN` (any secret phrase), `WA_APP_SECRET` (Meta app > Settings > Basic), and set `DRY_RUN` to `0`.
-3. In Meta > WhatsApp > Configuration > Webhook: callback URL `https://YOUR-SERVER/webhook`, verify token the same phrase, then subscribe to **messages**.
-4. Message the number "hi" and then a shopping list.
+For each store:
+1. In WhatsApp Manager, add the store's phone number to your WhatsApp Business account and verify it (SMS or call). Set its display name to the store's name.
+2. Copy its **Phone number ID** (WhatsApp > API Setup) into the store in Store Desk (Edit).
+3. Message the number "hi", then a shopping list.
 
 Notes:
-- A number connected to the Cloud API can't stay on the regular WhatsApp app at the same time. Use a separate number for ordering.
-- Free-form replies work within 24 hours of the customer's last message. Status updates after that need an approved template message (Meta charges for these); the dashboard shows when the window has closed and reports a failed send.
-- AI cost is per message read; check current Claude API pricing. The model is set by `AI_MODEL`.
+- A number used by the bot can't stay on the ordinary WhatsApp or WhatsApp Business app at the same time.
+- Free-form replies work within 24 hours of the customer's last message. Status updates after that need approved template messages; the dashboard shows when the window has closed.
+- Meta's messaging charges and limits apply to your WhatsApp Business account. AI cost is per message read; the model is set by `AI_MODEL`.
+- If a WhatsApp catalog is set up in Commerce Manager, its product IDs must match the store's product codes (shown when editing a product).
 
 ## Next steps
 
-1. Payments inside WhatsApp (Razorpay or PayU with WhatsApp Pay).
-2. Product catalog in Meta Commerce Manager with pictures, using the IDs in `store-core.js`.
-3. Voice notes: download the audio, transcribe it (for example Sarvam AI for Indian languages), then read it like text.
-4. POS sync: GoFrugal or Zoho POS API, a Tally connector, or CSV import.
-5. A database (for example Postgres) in place of the JSON files in `server/data`.
+1. Payments inside WhatsApp (Razorpay or PayU with WhatsApp Pay), per store.
+2. Product photos and a WhatsApp catalog sync per store.
+3. Voice notes (transcribe, then read like text).
+4. More staff logins per store (packers who see orders but not prices).
+5. POS sync: GoFrugal or Zoho POS API, a Tally connector, or CSV export.

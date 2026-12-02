@@ -5,7 +5,6 @@
 'use strict';
 
 const Anthropic = require('@anthropic-ai/sdk');
-const core = require('../shared/store-core.js');
 
 const MODEL = process.env.AI_MODEL || 'claude-opus-5-5';
 
@@ -36,7 +35,7 @@ const SCHEMA = {
   additionalProperties: false
 };
 
-const INSTRUCTIONS = `You take orders for an Indian departmental store on WhatsApp. Map the customer's message to product ids from the catalog.
+const INSTRUCTIONS = `You take orders for an Indian store on WhatsApp. Map the customer's message to product ids from the catalog.
 - Customers write in English, Hindi, Hinglish or other Indian languages, often misspelled.
 - Convert quantities to a number of packs of the listed size. Examples: "2 kg sugar" with a 1 kg pack is qty 2; "1 dozen eggs" with a 6 pcs pack is qty 2; "2 litre milk" prefers the 1 L pack, qty 2.
 - If a mention fits several products and no brand or size decides it, put it in "ask" with up to 4 option ids.
@@ -50,13 +49,10 @@ function getClient() {
   return client;
 }
 
-// Stock changes, so the catalog goes in the user message; the instructions stay cached.
-function catalogText() {
-  return core.P.map((p) => `${p.id}|${p.name} ${p.label}|${p.price}|${p.stock ? 'in' : 'OUT'}|${p.al}`).join('\n');
-}
-
-/* parse(text) resolves with { add, ask, oos, unknown } in StoreCore's hydrated shape. */
-async function parse(text) {
+/* parse(cat, text): cat is StoreCore.build(products) for one store.
+   Resolves with { add, ask, oos, unknown } in StoreCore's hydrated shape.
+   Each store's catalog and stock differ, so the catalog goes in the user message; the instructions stay cached. */
+async function parse(cat, text) {
   const response = await getClient().beta.messages.create({
     model: MODEL,
     max_tokens: 4000,
@@ -66,14 +62,14 @@ async function parse(text) {
     system: [{ type: 'text', text: INSTRUCTIONS, cache_control: { type: 'ephemeral' } }],
     messages: [{
       role: 'user',
-      content: `Catalog (id|name size|price in rupees|stock|words customers use):\n${catalogText()}\n\nCustomer message: """${String(text).slice(0, 600)}"""`
+      content: `Catalog (id|name size|price in rupees|stock|words customers use):\n${cat.catalogText()}\n\nCustomer message: """${String(text).slice(0, 600)}"""`
     }]
   });
   if (response.stop_reason === 'refusal') throw new Error('The AI declined this message');
   const block = response.content.find((b) => b.type === 'text');
   let json;
   try { json = JSON.parse(block ? block.text : ''); } catch (e) { throw new Error('The AI reply was not valid JSON'); }
-  return core.hydrate(json);
+  return cat.hydrate(json);
 }
 
 function describeError(err) {

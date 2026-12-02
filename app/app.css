@@ -1,0 +1,85 @@
+/* Store Desk: builds on ../css/styles.css (colours, phone, order list, packing list). */
+.small{font-size:13px}
+.err{color:light-dark(#b3261e,#ff8a80);margin:0;min-height:1.4em;font-size:14px}
+.ok{color:var(--g2)}
+.pri{background:var(--g);color:#fff;border:1px solid var(--g);border-radius:10px;min-height:44px;padding:0 18px;font-weight:600}
+.pri:disabled{opacity:.5}
+button.ghost,.ghostlink{background:transparent;border:1px solid var(--line);border-radius:10px;min-height:40px;padding:0 14px;font-weight:600;color:var(--ink);text-decoration:none;display:inline-flex;align-items:center}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:clamp(18px,3vw,28px)}
+label{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:600}
+label input,label select,label textarea{height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px;font-size:16px;font-weight:400}
+label textarea{height:auto;min-height:70px;padding:10px 12px;font:inherit;font-weight:400}
+label small{font-weight:400;color:var(--mut)}
+.check{flex-direction:row;align-items:center;gap:10px;font-weight:500}.check input{width:20px;height:20px;accent-color:var(--g)}
+
+/* login */
+.login{min-height:100vh;display:grid;place-items:center;padding:24px max(4vw,16px)}
+.login .card{width:min(400px,100%);display:flex;flex-direction:column;gap:14px}
+.login h1{font:700 34px/1.1 'Inter Tight',Inter,sans-serif;margin:0}
+
+/* top bar */
+.bar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;padding:10px max(4vw,16px);background:var(--g);color:#fff}
+.brand{display:flex;flex-direction:column;line-height:1.2}.brand span{font-size:13px;opacity:.85}
+.who{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:14px}
+.bar button.ghost{color:#fff;border-color:rgba(255,255,255,.45)}
+
+.wrap2{max-width:1320px;margin:auto;padding:22px max(4vw,16px) 56px}
+.head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:14px;margin-bottom:6px}
+.head h1{font:700 clamp(28px,3.4vw,40px)/1.08 'Inter Tight',Inter,sans-serif;margin:0}
+.head p{margin:6px 0 0}
+#vStore .tabs{flex-wrap:wrap}
+
+/* store list */
+.srow2 td{vertical-align:middle}
+.srow2 b{display:block}
+.acts2{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.acts2 button{min-height:36px;border:1px solid var(--line);border-radius:9px;background:var(--panel);padding:0 10px;font-size:13px;font-weight:600}
+.acts2 button.pri{background:var(--g);color:#fff;border-color:var(--g)}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:20px;padding:2px 10px;white-space:nowrap;background:var(--soft);color:var(--g2)}
+.tag.off{background:light-dark(#eceeed,#26302d);color:var(--mut)}
+.tag.warn{background:light-dark(#fdeec4,#4a3a08);color:light-dark(#7a5200,#ffd66b)}
+
+/* products */
+.ptools{flex-wrap:wrap;align-items:center}
+.filebtn{position:relative;flex-direction:row;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 14px;cursor:pointer;font-weight:600;background:var(--panel)}
+.filebtn input{position:absolute;inset:0;opacity:0;cursor:pointer;height:auto}
+.empty{border:1px dashed var(--line);border-radius:14px;padding:22px;margin-top:12px}
+.empty button{min-height:44px;border:1px solid var(--g);color:var(--g2);background:transparent;border-radius:10px;padding:0 16px;font-weight:600}
+.rowbtn{min-height:36px;border:1px solid var(--line);border-radius:9px;background:transparent;padding:0 10px;font-size:13px;font-weight:600}
+.pname small{display:block;color:var(--mut);font-size:13px}
+
+/* order extras */
+.pill[data-t=test]{background:light-dark(#efe7fb,#2e2340);color:light-dark(#5b3a8e,#cbb4f2)}
+.warnbtn,.acts .warnbtn{color:light-dark(#b3261e,#ff8a80)}
+
+/* test chat */
+.testgrid{display:grid;grid-template-columns:minmax(0,400px) minmax(0,1fr);gap:28px;align-items:start;margin-top:18px}
+@media(max-width:860px){.testgrid{grid-template-columns:minmax(0,1fr)}.testgrid .phone{max-width:430px;width:100%;margin:auto}}
+.testside h2{font:700 24px/1.15 'Inter Tight',Inter,sans-serif;margin:0 0 8px}
+.testside>button{margin-top:16px;min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:0 16px;font-weight:600}
+.tries{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.tries button{border:1px solid var(--line);background:var(--panel);border-radius:18px;padding:8px 12px;font-size:13px;min-height:36px}
+.lrows{display:flex;flex-direction:column;gap:3px}
+.lrows button{min-height:44px;border:0;border-radius:10px;background:var(--in);text-align:left;padding:6px 12px;box-shadow:0 1px 1px rgba(0,0,0,.12)}
+.lrows button b{display:block;font-weight:600;color:light-dark(#0a7cff,#53bdeb);font-size:15px}.lrows button small{color:var(--mut);font-size:13px}
+.lrows button:disabled,.ib button:disabled{opacity:.5;cursor:default}
+
+/* settings */
+.setgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px;margin-top:18px;align-items:start}
+.setgrid h2{font:700 22px/1.2 'Inter Tight',Inter,sans-serif;margin:0 0 12px}
+.setgrid form{display:flex;flex-direction:column;gap:14px}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:0 0 12px}dt{color:var(--mut)}dd{margin:0;overflow-wrap:anywhere}
+
+/* dialog */
+.over2{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:20;padding:16px}
+.panel2{background:var(--panel);border-radius:16px;width:min(560px,100%);max-height:calc(100vh - 32px);overflow:auto;padding:clamp(18px,3vw,26px)}
+.panel2 h2{font:700 24px/1.15 'Inter Tight',Inter,sans-serif;margin:0 0 14px}
+.panel2 form{display:flex;flex-direction:column;gap:14px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:480px){.two{grid-template-columns:minmax(0,1fr)}}
+.dbtns{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:4px}
+.dbtns button{min-height:44px;border-radius:10px;padding:0 16px;font-weight:600;border:1px solid var(--line);background:transparent}
+.dbtns .pri{background:var(--g);color:#fff;border-color:var(--g)}
+.cred{background:var(--soft);border-radius:12px;padding:14px 16px;font-size:15px;overflow-wrap:anywhere}
+.cred code{font:600 16px/1.6 ui-monospace,Menlo,monospace}
+#psearch{flex:1 1 220px}
+@media(max-width:600px){.stack td:last-child{padding-inline-start:0}.stack td:last-child::before{display:none}.acts2{justify-content:flex-start}}

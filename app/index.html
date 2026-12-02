@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Store Desk · WhatsApp ordering</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../css/styles.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- Login -->
+<main id="vLogin" class="login" hidden>
+ <form id="loginF" class="card">
+  <h1>Store Desk</h1>
+  <p class="muted">WhatsApp orders and products for your store.</p>
+  <label>Email<input id="lEmail" type="email" autocomplete="username" required></label>
+  <label>Password<input id="lPass" type="password" autocomplete="current-password" required></label>
+  <button class="pri" id="lBtn">Log in</button>
+  <p class="err" id="lErr" role="alert"></p>
+  <p class="muted small" id="lWake" hidden>Waking up the server. The first visit after a quiet spell can take up to a minute.</p>
+ </form>
+</main>
+
+<!-- Top bar (after login) -->
+<header class="bar" id="bar" hidden>
+ <div class="brand"><b id="barTitle">Store Desk</b><span id="barSub"></span></div>
+ <div class="who"><button id="backAll" class="ghost" hidden>← All stores</button><span id="barUser"></span><button id="logout" class="ghost">Log out</button></div>
+</header>
+
+<!-- Super admin: all stores -->
+<main id="vSuper" class="wrap2" hidden>
+ <div class="head"><div><h1>Stores</h1><p class="muted">Each store gets its own login, products, orders and WhatsApp bot.</p></div><button class="pri" id="addStoreBtn">Add a store</button></div>
+ <div class="stats" id="superStats"></div>
+ <div class="scroll"><table class="stack" id="storeTable"><thead><tr><th>Store</th><th>Owner login</th><th>WhatsApp</th><th class="num">Products</th><th class="num">Orders today</th><th>Status</th><th></th></tr></thead><tbody id="storeRows"></tbody></table></div>
+ <p class="muted small" id="superEmpty" hidden>No stores yet. Add the first one.</p>
+</main>
+
+<!-- One store's dashboard (store owner, or super admin looking at a store) -->
+<main id="vStore" class="wrap2" hidden>
+ <div class="head"><div><h1 id="storeName"></h1><p class="muted" id="storeLine"></p></div>
+  <div class="tabs" role="tablist"><button data-tab="orders" aria-selected="true">Orders</button><button data-tab="products" aria-selected="false">Products</button><button data-tab="test" aria-selected="false">Test the bot</button><button data-tab="settings" aria-selected="false">Settings</button></div></div>
+
+ <section id="tOrders">
+  <div class="stats" id="stats"></div>
+  <div class="ogrid"><div class="olist" id="olist"></div><div class="odet" id="odet"></div></div>
+ </section>
+
+ <section id="tProducts" hidden>
+  <div class="ptools"><input id="psearch" placeholder="Search products" aria-label="Search products"><button class="pri" id="addProd">Add product</button><label class="filebtn">Import CSV<input type="file" id="csvIn" accept=".csv,text/csv"></label><a id="csvTpl" class="ghostlink" download="products-template.csv">CSV template</a></div>
+  <p class="muted small" id="pcount"></p>
+  <div class="scroll"><table class="stack"><thead><tr><th>Product</th><th>Size</th><th>Category</th><th>Customers also say</th><th class="num">Price</th><th>Stock</th><th></th></tr></thead><tbody id="ptbody"></tbody></table></div>
+  <div class="empty" id="pEmpty" hidden><p><b>No products yet.</b> Add them one by one, import a CSV file, or start from a sample grocery list and edit it.</p><button id="addSample">Add sample grocery products</button></div>
+ </section>
+
+ <section id="tTest" hidden>
+  <div class="testgrid">
+   <div class="phone"><div class="screen">
+    <div class="ph-h"><div class="av" id="tAv">S</div><div><b id="tName">Store</b><small>Test chat · not sent on WhatsApp</small></div></div>
+    <div class="msgs" id="tMsgs" aria-live="polite"></div>
+    <form class="comp" id="tComp"><input id="tInp" autocomplete="off" placeholder="Type a shopping list…" aria-label="Message"><button class="send" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 20.5 21 12 3 3.5l.01 6.6L15 12 3.01 13.9z"/></svg></button></form>
+   </div></div>
+   <div class="testside">
+    <h2>Try your bot</h2>
+    <p>This chat runs the same bot your customers reach on WhatsApp, with your products and stock. Orders placed here are marked <b>Test</b> on the Orders tab and no message is sent.</p>
+    <div class="tries" id="tTries"></div>
+    <button id="tReset">Start a new chat</button>
+   </div>
+  </div>
+ </section>
+
+ <section id="tSettings" hidden>
+  <div class="setgrid">
+   <div class="card"><h2>Store</h2><dl id="storeInfo"></dl><p class="muted small">Your administrator manages the store name and WhatsApp number.</p></div>
+   <form class="card" id="pwF"><h2>Change password</h2>
+    <label>Current password<input type="password" id="pwCur" autocomplete="current-password" required></label>
+    <label>New password (at least 8 characters)<input type="password" id="pwNew" autocomplete="new-password" minlength="8" required></label>
+    <button class="pri">Change password</button><p class="err" id="pwMsg" role="status"></p></form>
+  </div>
+ </section>
+</main>
+
+<!-- Dialogs -->
+<div class="over2" id="dlg" hidden><div class="panel2" role="dialog" aria-modal="true" aria-labelledby="dlgT"><h2 id="dlgT"></h2><div id="dlgB"></div></div></div>
+<div class="toast" id="toast" role="status"></div>
+
+<script src="../shared/store-core.js"></script>
+<script src="../js/config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
