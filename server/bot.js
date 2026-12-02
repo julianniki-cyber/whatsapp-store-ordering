@@ -8,8 +8,12 @@
   WhatsApp catalog (product IDs must match the store's product codes).
 
   converse(ctx, msg, s, c)
-    ctx: { cat, storeName, send(payload), parseText(text), placeOrder(order) }
-    s:   the chat state { cart, step, said, mode, lastAt }   (changed in place)
+    ctx: { cat, storeName, send(payload), parseText(text), placeOrder(order),
+           understand(text, { history, cart }) -> Claude's reading of the message (optional),
+           flagQuestion(text, answer) -> saves a question the store must answer (optional) }
+    s:   the chat state { cart, step, said, mode, lastAt, lang, history }   (changed in place)
+    Replies are written in English; the server translates them into s.lang before sending.
+    Replies Claude wrote in the customer's language are marked _native and left as they are.
     c:   the customer { name, address, lastOrder }           (changed in place)
 */
 'use strict';
@@ -24,9 +28,13 @@ async function converse(ctx, msg, s, c) {
   const { byId, has } = cat;
   const to = msg.from;
 
+  /* ---------- recent conversation, for Claude ---------- */
+  s.history = Array.isArray(s.history) ? s.history : [];
+  const remember = (role, t) => { s.history.push({ role, text: cut(String(t).replace(/\s+/g, ' '), 300) }); if (s.history.length > 8) s.history = s.history.slice(-8); };
+
   /* ---------- message builders (WhatsApp Cloud API payloads) ---------- */
-  const text = (body) => send({ messaging_product: 'whatsapp', to, type: 'text', text: { body: cut(body, 4096), preview_url: false } });
-  const buttons = (body, btns, footer) => send({
+  const text = (body, native) => { remember('bot', body); return send({ messaging_product: 'whatsapp', to, type: 'text', text: { body: cut(body, 4096), preview_url: false }, ...(native ? { _native: true } : {}) }); };
+  const buttons = (body, btns, footer) => { remember('bot', body); return send({
     messaging_product: 'whatsapp', to, type: 'interactive',
     interactive: {
       type: 'button',
@@ -34,8 +42,8 @@ async function converse(ctx, msg, s, c) {
       ...(footer ? { footer: { text: cut(footer, 60) } } : {}),
       action: { buttons: btns.slice(0, 3).map((b) => ({ type: 'reply', reply: { id: b.id, title: cut(b.title, 20) } })) }
     }
-  });
-  const list = (body, button, title, rows) => send({
+  }); };
+  const list = (body, button, title, rows) => { remember('bot', body); return send({
     messaging_product: 'whatsapp', to, type: 'interactive',
     interactive: {
       type: 'list',
@@ -45,7 +53,7 @@ async function converse(ctx, msg, s, c) {
         sections: [{ title: cut(title, 24), rows: rows.slice(0, 10).map((r) => ({ id: r.id, title: cut(r.title, 24), ...(r.description ? { description: cut(r.description, 72) } : {}) })) }]
       }
     }
-  });
+  }); };
 
   /* ---------- cart ---------- */
   // Products can be deleted or repriced while a cart is open: keep only known ones.
@@ -75,7 +83,7 @@ async function converse(ctx, msg, s, c) {
       'Type more items, or "remove maggi"');
   }
 
-  async function apply(r) {
+  async function apply(r, quiet) {
     r.add.forEach((a) => addCart(a.p.id, a.qty));
     for (const a of r.ask) {
       await list(`Which *${a.said}* would you like?`, 'Choose', cut(a.said, 24),
@@ -91,7 +99,15 @@ async function converse(ctx, msg, s, c) {
     }
     if (r.unknown.length) await text(`I couldn't find ${r.unknown.map((u) => '"' + u + '"').join(', ')}. Try another name or brand.`);
     if (r.add.length) await cartMsg(`Added ${r.add.length} item${r.add.length > 1 ? 's' : ''}.`);
-    else if (!r.ask.length && !r.oos.length && !r.unknown.length) await text('I didn\'t catch any products there. Try something like "2 kg sugar, 1 dozen eggs".');
+    else if (!quiet && !r.ask.length && !r.oos.length && !r.unknown.length) await text('I didn\'t catch any products there. Try something like "2 kg sugar, 1 dozen eggs".');
+  }
+  const hasItems = (r) => r.add.length || r.ask.length || r.oos.length || r.unknown.length;
+  const cartLine = () => s.cart.map((x) => `${x.qty} × ${byId[x.id].name} ${byId[x.id].label}`).join(', ');
+  function repeatLast() {
+    let n = 0;
+    (c.lastOrder || []).forEach((i) => { if (has(byId, i.id) && byId[i.id].stock) { addCart(i.id, i.qty); n++; } });
+    if (!c.lastOrder || !c.lastOrder.length) return text('I couldn\'t find an earlier order. Send me your list.');
+    return cartMsg(n ? 'Added everything from your last order that is in stock.' : 'None of the items from your last order are in stock right now.');
   }
 
   async function checkout() {
@@ -130,18 +146,42 @@ async function converse(ctx, msg, s, c) {
       c.address = cut(body, 300); s.step = null;
       return askPay();
     }
-    if (/^(hi+|hello|hey|namaste|namaskar|vanakkam)\b/.test(t) && t.length < 25) {
-      return text(`Namaste${c.name ? ' ' + c.name.split(' ')[0] : ''}! I'm the ordering assistant for *${storeName}*.\n\nType your list the way you'd say it at the counter, in English or Hindi words. For example: "2 kg sugar, 5kg aata, 1 dozen eggs".`);
-    }
+    remember('user', body);
     if (/^(cart|show cart|my cart|view cart)$/.test(t)) return cartMsg();
     if (/^(clear|empty|cancel)( (the |my )?cart)?$/.test(t)) { s.cart = []; s.step = null; return cartMsg('Cart cleared.'); }
     if (/^(checkout|place order|done|that'?s all|bas|confirm)$/.test(t)) return checkout();
-    if (/(same as last|last time|usual|repeat|wahi)/.test(t)) {
-      if (!c.lastOrder || !c.lastOrder.length) return text('I couldn\'t find an earlier order. Send me your list.');
-      let n = 0;
-      c.lastOrder.forEach((i) => { if (has(byId, i.id) && byId[i.id].stock) { addCart(i.id, i.qty); n++; } });
-      return cartMsg(n ? 'Added everything from your last order that is in stock.' : 'None of the items from your last order are in stock right now.');
+
+    // Claude reads the message in any language: order, cart action, or a question for the store.
+    let u = null;
+    if (ctx.understand) {
+      try { u = await ctx.understand(body, { history: s.history.slice(0, -1), cart: cartLine() }); } catch (e) { u = null; }
     }
+    if (u) {
+      s.lang = u.language;
+      let acted = false;
+      if (u.answer) { await text(u.answer, true); acted = true; }
+      if (u.handoff && ctx.flagQuestion) await ctx.flagQuestion(body, u.answer);
+      if (u.remove.length) {
+        const before = s.cart.length;
+        s.cart = s.cart.filter((x) => !u.remove.includes(x.id));
+        await cartMsg(s.cart.length < before ? 'Removed.' : 'That wasn\'t in your cart.'); acted = true;
+      }
+      if (u.repeatLast) { await repeatLast(); acted = true; }
+      if (hasItems(u.order)) {
+        s.said.push(cut(body, 600)); if (s.said.length > 10) s.said = s.said.slice(-10);
+        await apply(u.order, true); acted = true;
+      }
+      if (u.showCart && !u.order.add.length && !u.remove.length && !u.repeatLast) { await cartMsg(); acted = true; }
+      if (u.checkout) { await checkout(); acted = true; }
+      if (!acted) await text('Sorry, I didn\'t understand that. Type your shopping list, for example "2 kg sugar, 1 dozen eggs", or ask me about the store.');
+      return;
+    }
+
+    // Without Claude: the built-in matcher (English and Hindi words in English letters).
+    if (/^(hi+|hello|hey|namaste|namaskar|vanakkam)\b/.test(t) && t.length < 25) {
+      return text(`Namaste${c.name ? ' ' + c.name.split(' ')[0] : ''}! I'm the ordering assistant for *${storeName}*.\n\nType your list the way you'd say it at the counter, in English or Hindi words. For example: "2 kg sugar, 5kg aata, 1 dozen eggs".`);
+    }
+    if (/(same as last|last time|usual|repeat|wahi)/.test(t)) return repeatLast();
     const m = t.match(/^(remove|delete|hatao|hata do)\s+(.+)/);
     if (m) {
       const r = cat.local(m[2]);
@@ -156,7 +196,8 @@ async function converse(ctx, msg, s, c) {
   }
 
   /* ---------- button and list taps ---------- */
-  async function onTap(id) {
+  async function onTap(id, title) {
+    remember('user', `[tapped ${title || id}]`);
     const [kind, a, b] = String(id).split(':');
     if (kind === 'checkout') return checkout();
     if (kind === 'more') return text('Type more items, for example "1 kg tomato, bread".');
@@ -207,7 +248,7 @@ async function converse(ctx, msg, s, c) {
   if (msg.type === 'button') return onText((msg.button && msg.button.text) || '');
   if (msg.type === 'interactive') {
     const r = msg.interactive.button_reply || msg.interactive.list_reply || {};
-    return onTap(r.id || '');
+    return onTap(r.id || '', r.title);
   }
   if (msg.type === 'order') {
     let n = 0;

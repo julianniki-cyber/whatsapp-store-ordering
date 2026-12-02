@@ -8,7 +8,8 @@
   Routes
   - POST /auth/login, POST /auth/logout, GET /auth/me, POST /auth/password
   - GET /admin/stores, POST /admin/stores, PUT /admin/stores/:id, POST /admin/stores/:id/password   (super admin)
-  - GET /api/store, GET/POST /api/products, PUT/DELETE /api/products/:id, POST /api/products/import,
+  - GET /api/store, PUT /api/store/facts, GET /api/questions, POST /api/questions/:id(/reply),
+    GET/POST /api/products, PUT/DELETE /api/products/:id, POST /api/products/import,
     POST /api/products/sample, GET /api/orders, POST /api/orders/:no/status, POST /api/bot-test       (store owner;
     a super admin passes X-Store-Id)
   - GET/POST /webhook     Meta sends every store's WhatsApp messages here; routed by phone number ID
@@ -109,6 +110,20 @@ async function takenCodes(client, storeId) {
 
 /* ---------- stores ---------- */
 const storeOut = (s) => ({ id: s.id, name: s.name, displayPhone: s.display_phone, waPhoneId: s.wa_phone_id || '', active: s.active, createdAt: s.created_at });
+const MAX_FACTS = 6000;
+// Starting fact sheet for a new store. The bot leaves blank lines alone and says it will check with the store.
+const factsTemplate = (name, phone) => `Store: ${name}
+Phone: ${phone || ''}
+Store address:
+Opening hours:
+Delivery area:
+Delivery charge:
+Minimum order for delivery:
+Delivery time:
+Payment: Cash on delivery, UPI on delivery, or pay at the store
+Returns and exchanges:
+Other things customers often ask:
+`;
 async function getStore(id) {
   const r = await q('SELECT * FROM stores WHERE id = $1', [id]);
   return r.rows[0] || null;
@@ -164,25 +179,73 @@ async function parseText(cat, text) {
   return cat.local(text);
 }
 
-/* One customer message for one store. send(payload) delivers each reply. */
-async function handleMessage(store, msg, profileName, send, test) {
+/* ---------- replies in the customer's language ---------- */
+const isEnglish = (lang) => !lang || /^english\b/i.test(String(lang).trim());
+// Every piece of text in a batch of WhatsApp payloads, with its WhatsApp length limit.
+function textSlots(payloads) {
+  const slots = [];
+  for (const p of payloads) {
+    if (p._native) continue;
+    if (p.text) slots.push({ o: p.text, k: 'body', max: 4096 });
+    const i = p.interactive;
+    if (!i) continue;
+    slots.push({ o: i.body, k: 'text', max: 1024 });
+    if (i.footer) slots.push({ o: i.footer, k: 'text', max: 60 });
+    if (i.action.buttons) i.action.buttons.forEach((b) => slots.push({ o: b.reply, k: 'title', max: 20 }));
+    if (i.action.button) slots.push({ o: i.action, k: 'button', max: 20 });
+    (i.action.sections || []).forEach((sec) => {
+      if (sec.title) slots.push({ o: sec, k: 'title', max: 24 });
+      sec.rows.forEach((r) => { slots.push({ o: r, k: 'title', max: 24 }); if (r.description) slots.push({ o: r, k: 'description', max: 72 }); });
+    });
+  }
+  return slots;
+}
+async function localize(lang, payloads) {
+  if (!AI_READY || isEnglish(lang)) return payloads;
+  const slots = textSlots(payloads);
+  if (!slots.length) return payloads;
+  try {
+    const out = await ai.translate(lang, slots.map((x) => ({ text: x.o[x.k], max: x.max })));
+    slots.forEach((x, i) => { x.o[x.k] = out[i]; });
+  } catch (err) {
+    console.error('translation failed, sending English:', ai.describeError(err));
+  }
+  return payloads;
+}
+const clean = (p) => { const c = Object.assign({}, p); delete c._native; return c; };
+
+/* One customer message for one store. Replies are collected, put into the customer's
+   language, then delivered in order with deliver(payload). */
+async function handleMessage(store, msg, profileName, deliver, test) {
   const cat = await catalog(store.id);
   const r = await q('SELECT * FROM customers WHERE store_id = $1 AND phone = $2', [store.id, msg.from]);
   const row = r.rows[0];
   const c = { name: (row && row.name) || '', address: (row && row.address) || '', lastOrder: (row && row.last_order) || null };
   if (profileName) c.name = str(profileName, 80);
   const s = (row && row.chat) || {};
+  const outbox = [];
   try {
     await converse({
-      cat, storeName: store.name, send,
+      cat, storeName: store.name,
+      send: async (p) => { outbox.push(p); },
       parseText: (text) => parseText(cat, text),
+      understand: AI_READY ? (text, o) => ai.understand(cat, { storeName: store.name, facts: store.facts, history: o.history, cart: o.cart, text }) : null,
+      flagQuestion: async (text, answer) => {
+        await q('INSERT INTO questions (store_id, phone, cust, text, answer, test) VALUES ($1,$2,$3,$4,$5,$6)', [store.id, msg.from, c.name, str(text, 1000), str(answer, 1500), Boolean(test)]);
+        log(`store ${store.id}: question for the store from ${mask(msg.from)}`);
+      },
       placeOrder: (o) => placeOrder(store.id, o, test)
     }, msg, s, c);
+  } catch (err) {
+    console.error('conversation error:', err);
+    outbox.push({ messaging_product: 'whatsapp', to: msg.from, type: 'text', text: { body: 'Sorry, something went wrong. Please send that again.' } });
   } finally {
     const vals = [store.id, msg.from, c.name, c.address, c.lastOrder ? JSON.stringify(c.lastOrder) : null, JSON.stringify(s), new Date()];
     if (row) await q('UPDATE customers SET name = $3, address = $4, last_order = $5, chat = $6, last_msg_at = $7 WHERE store_id = $1 AND phone = $2', vals);
     else await q('INSERT INTO customers (store_id, phone, name, address, last_order, chat, last_msg_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', vals);
   }
+  await localize(s.lang, outbox);
+  for (const p of outbox) await deliver(clean(p));
 }
 
 // One message at a time per customer, so replies stay in order.
@@ -345,11 +408,12 @@ async function route(req, res, url) {
     if (user.role !== 'super') throw new HttpError(403, 'Only the super admin can do this.');
 
     if (at('admin', 'stores') && M === 'GET') {
-      const [stores, owners, prods, ords] = await Promise.all([
+      const [stores, owners, prods, ords, qs] = await Promise.all([
         q('SELECT * FROM stores ORDER BY id'),
         q("SELECT store_id, email, name FROM users WHERE role = 'owner'"),
         q('SELECT store_id, in_stock FROM products'),
-        q('SELECT store_id, created_at FROM orders WHERE test = FALSE')
+        q('SELECT store_id, created_at FROM orders WHERE test = FALSE'),
+        q('SELECT store_id FROM questions WHERE done = FALSE AND test = FALSE')
       ]);
       const today = new Date().toDateString();
       return reply(res, 200, {
@@ -359,7 +423,8 @@ async function route(req, res, url) {
           return Object.assign(storeOut(s), {
             ownerEmail: o ? o.email : '', ownerName: o ? o.name : '',
             products: prods.rows.filter((x) => x.store_id === s.id).length,
-            orders: os.length, ordersToday: os.filter((x) => new Date(x.created_at).toDateString() === today).length
+            orders: os.length, ordersToday: os.filter((x) => new Date(x.created_at).toDateString() === today).length,
+            openQuestions: qs.rows.filter((x) => x.store_id === s.id).length, hasFacts: String(s.facts || '').split('\n').some((l) => !/^(Store|Phone|Payment):/.test(l) && /^[^:]*:[ \t]*\S|^[^:]+$/.test(l.trim()) && l.trim())
           });
         })
       });
@@ -378,7 +443,7 @@ async function route(req, res, url) {
       if ((await q('SELECT 1 FROM users WHERE email = $1', [email])).rows.length) throw new HttpError(409, 'That email already has a login.');
       if (waPhoneId && (await q('SELECT 1 FROM stores WHERE wa_phone_id = $1', [waPhoneId])).rows.length) throw new HttpError(409, 'That WhatsApp phone number ID is already used by another store.');
       const store = await db.tx(async (client) => {
-        const s = (await client.query('INSERT INTO stores (name, wa_phone_id, display_phone) VALUES ($1, $2, $3) RETURNING *', [name, waPhoneId, str(b.displayPhone, 30)])).rows[0];
+        const s = (await client.query('INSERT INTO stores (name, wa_phone_id, display_phone, facts) VALUES ($1, $2, $3, $4) RETURNING *', [name, waPhoneId, str(b.displayPhone, 30), factsTemplate(name, str(b.displayPhone, 30))])).rows[0];
         await client.query("INSERT INTO users (store_id, role, email, name, pw_hash) VALUES ($1, 'owner', $2, $3, $4)", [s.id, email, str(b.ownerName, 80), auth.hashPassword(password)]);
         if (b.sampleProducts) {
           const taken = new Set();
@@ -434,7 +499,46 @@ async function route(req, res, url) {
     const sid = store.id;
 
     if (at('api', 'store') && M === 'GET') {
-      return reply(res, 200, { store: storeOut(store), whatsappConnected: Boolean(store.wa_phone_id && WA_TOKEN && !DRY_RUN), ai: AI_READY });
+      return reply(res, 200, { store: storeOut(store), facts: store.facts || '', whatsappConnected: Boolean(store.wa_phone_id && WA_TOKEN && !DRY_RUN), ai: AI_READY });
+    }
+    if (at('api', 'store', 'facts') && M === 'PUT') {
+      const { facts } = await body(req, 50000);
+      const text = String(facts == null ? '' : facts).replace(/\r\n/g, '\n').trim();
+      if (text.length > MAX_FACTS) throw new HttpError(400, `Keep the store information under ${MAX_FACTS} characters.`);
+      await q('UPDATE stores SET facts = $2 WHERE id = $1', [sid, text]);
+      return reply(res, 200, { facts: text });
+    }
+    if (at('api', 'questions') && M === 'GET') {
+      const r = await q('SELECT * FROM questions WHERE store_id = $1 ORDER BY done, created_at DESC LIMIT 200', [sid]);
+      return reply(res, 200, { questions: r.rows.map((x) => ({ id: x.id, phone: x.phone, cust: x.cust, text: x.text, answer: x.answer, reply: x.reply, done: x.done, test: x.test, createdAt: x.created_at })) });
+    }
+    // The store answers a customer's question; it goes out from the store's WhatsApp number.
+    if (at('api', 'questions', '*', 'reply') && M === 'POST') {
+      const text = str((await body(req, 10000)).text, 2000);
+      if (!text) throw new HttpError(400, 'Type a reply first.');
+      const r0 = await q('SELECT * FROM questions WHERE id = $1 AND store_id = $2', [Number(parts[2]), sid]);
+      const qn = r0.rows[0];
+      if (!qn) throw new HttpError(404, 'Question not found.');
+      let sent = false, error = null;
+      if (!qn.test) {
+        try { const out = await sendWhatsApp(store, { messaging_product: 'whatsapp', to: qn.phone, type: 'text', text: { body: text } }); sent = !out.dryRun; } catch (err) { error = err.message; }
+      }
+      if (error) return reply(res, 200, { sent, error });
+      await q('UPDATE questions SET reply = $2, done = TRUE WHERE id = $1', [qn.id, text]);
+      if (!qn.test) {
+        // Keep the reply in the chat history so the bot knows what the store said.
+        const cr = await q('SELECT chat FROM customers WHERE store_id = $1 AND phone = $2', [sid, qn.phone]);
+        const chat = (cr.rows[0] && cr.rows[0].chat) || {};
+        chat.history = (chat.history || []).concat({ role: 'bot', text: text.slice(0, 300) }).slice(-8);
+        await q('UPDATE customers SET chat = $3 WHERE store_id = $1 AND phone = $2', [sid, qn.phone, JSON.stringify(chat)]);
+      }
+      return reply(res, 200, { sent, error: null, test: qn.test });
+    }
+    if (at('api', 'questions', '*') && M === 'POST') {
+      const b = await body(req, 2000);
+      const r = await q('UPDATE questions SET done = $3 WHERE id = $1 AND store_id = $2 RETURNING id', [Number(parts[2]), sid, b.done !== false]);
+      if (!r.rows.length) throw new HttpError(404, 'Question not found.');
+      return reply(res, 200, { ok: true });
     }
 
     if (at('api', 'products') && M === 'GET') {
@@ -526,10 +630,17 @@ async function route(req, res, url) {
       if (!(FLOW[order.mode] || FLOW.Pickup).concat('Cancelled').includes(status)) throw new HttpError(400, 'Unknown status for this order.');
       const r = await q('UPDATE orders SET status = $2, updated_at = $3 WHERE id = $1 RETURNING *', [order.id, status, new Date()]);
       const updated = r.rows[0];
-      const message = statusText(store.name, updated);
+      let message = statusText(store.name, updated);
       let sent = false, error = null;
-      if (message && !updated.test) {
-        try { const out = await sendWhatsApp(store, { messaging_product: 'whatsapp', to: updated.phone, type: 'text', text: { body: message } }); sent = !out.dryRun; } catch (err) { error = err.message; }
+      if (message) {
+        const cr = await q('SELECT chat FROM customers WHERE store_id = $1 AND phone = $2', [sid, updated.phone]);
+        const lang = cr.rows[0] && cr.rows[0].chat && cr.rows[0].chat.lang;
+        const p = { messaging_product: 'whatsapp', to: updated.phone, type: 'text', text: { body: message } };
+        await localize(lang, [p]);
+        message = p.text.body;
+        if (!updated.test) {
+          try { const out = await sendWhatsApp(store, p); sent = !out.dryRun; } catch (err) { error = err.message; }
+        }
       }
       return reply(res, 200, { order: orderOut(updated), message, sent, error });
     }

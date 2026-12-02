@@ -118,7 +118,7 @@ function renderStores() {
   $('superEmpty').hidden = stores.length > 0;
   $('storeTable').hidden = !stores.length;
   $('storeRows').innerHTML = stores.map((s) => `<tr class="srow2">
-    <td><b>${esc(s.name)}</b><span class="muted small">${esc(s.displayPhone || 'No phone shown')}</span></td>
+    <td><b>${esc(s.name)}</b><span class="muted small">${esc(s.displayPhone || 'No phone shown')}</span><br><span class="muted small">${s.hasFacts ? 'Store info filled in' : 'Store info not filled in'}${s.openQuestions ? ` · <b style="display:inline;color:inherit">${s.openQuestions} open question${s.openQuestions === 1 ? '' : 's'}</b>` : ''}</span></td>
     <td>${esc(s.ownerEmail || '—')}${s.ownerName ? `<br><span class="muted small">${esc(s.ownerName)}</span>` : ''}</td>
     <td>${s.waPhoneId ? `<span class="tag">Number added</span><br><span class="muted small">ID ${esc(s.waPhoneId)}</span>` : '<span class="tag warn">Not connected</span>'}</td>
     <td class="num">${s.products}</td>
@@ -201,19 +201,24 @@ async function openStore() {
   $('storeLine').textContent = storeInfo.whatsappConnected
     ? `Your WhatsApp bot is live${s.displayPhone ? ' on ' + s.displayPhone : ''}. Orders appear here as they come in.`
     : 'WhatsApp is not connected yet. Add your products and try the bot on the Test tab meanwhile.';
-  orders = []; sel = null; products = []; chatReady = false; $('tMsgs').innerHTML = '';
+  orders = []; sel = null; products = []; questions = []; knownNos = null; chatReady = false; $('tMsgs').innerHTML = '';
   $('tName').textContent = s.name; $('tAv').textContent = s.name.trim().slice(0, 2).toUpperCase();
   showTab('orders');
 }
 function showTab(t) {
   tab = t;
   document.querySelectorAll('#vStore .tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
-  $('tOrders').hidden = t !== 'orders'; $('tProducts').hidden = t !== 'products'; $('tTest').hidden = t !== 'test'; $('tSettings').hidden = t !== 'settings';
+  $('tOrders').hidden = t !== 'orders'; $('tQuestions').hidden = t !== 'questions'; $('tProducts').hidden = t !== 'products'; $('tInfo').hidden = t !== 'info'; $('tTest').hidden = t !== 'test'; $('tSettings').hidden = t !== 'settings';
   stopPoll();
-  if (t === 'orders') { loadOrders(true); poll = setInterval(() => loadOrders(false), 15000); }
+  // Orders and the questions count refresh every 15 seconds on every tab.
+  if (t === 'orders') loadOrders(true);
+  loadQuestions();
+  poll = setInterval(() => { loadOrders(false); loadQuestions(); }, 15000);
+  if (t === 'info') renderFacts();
   if (t === 'products') loadProducts();
   if (t === 'test') openChat();
   if (t === 'settings') renderSettings();
+  if (t === 'questions') renderQuestions();
 }
 document.querySelector('#vStore .tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
 
@@ -293,6 +298,62 @@ $('odet').addEventListener('click', async (e) => {
     const txt = `Order #${o.no} · ${o.cust} · ${o.mode} · ${o.pay}\n` + o.items.map((it) => `${it.qty} × ${it.name} (${it.label})`).join('\n') + `\nTotal ${inr(total(o.items))}`;
     try { await navigator.clipboard.writeText(txt); toast('Packing list copied'); } catch (_) { toast('Copying is blocked here'); }
   }
+});
+
+/* ---------- questions the bot passed to the store ---------- */
+let questions = [];
+async function loadQuestions() {
+  try { questions = (await api('/api/questions')).questions; } catch (_) { return; }
+  const open = questions.filter((x) => !x.done && !x.test).length;
+  $('qBadge').hidden = !open; $('qBadge').textContent = open;
+  if (tab === 'questions' && !document.activeElement.closest('#qList')) renderQuestions();
+}
+function renderQuestions() {
+  $('qList').innerHTML = questions.length ? questions.map((x) => `<div class="qcard${x.done ? ' done' : ''}" data-q="${x.id}">
+    <div class="qhead"><span><b>${esc(x.cust || 'Customer')}</b>${x.test ? ' <span class="pill" data-t="test">Test</span>' : ` · +${esc(x.phone)}`}</span><span>${esc(shortTime(x.createdAt))}${x.done ? ' · Done' : ''}</span></div>
+    <p class="qtext">${esc(x.text)}</p>
+    ${x.answer ? `<div class="qbot">Bot replied: ${fmt(x.answer)}</div>` : ''}
+    ${x.reply ? `<div class="qyou">You replied: ${fmt(x.reply)}</div>` : ''}
+    ${x.done ? `<div class="qreply"><button data-undo="${x.id}">Move back to open</button></div>` : `<div class="qreply"><textarea placeholder="Type your reply to the customer" aria-label="Reply" maxlength="2000"></textarea><button class="pri" data-send="${x.id}">Send reply</button><button data-done="${x.id}">Mark done</button></div>`}
+  </div>`).join('') : '<p class="muted">No questions yet. When the bot can\'t answer something from your store information, it appears here.</p>';
+}
+$('qList').addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const id = b.dataset.send || b.dataset.done || b.dataset.undo;
+  if (!id) return;
+  b.disabled = true;
+  try {
+    if (b.dataset.send) {
+      const txt = b.parentElement.querySelector('textarea').value.trim();
+      if (!txt) { toast('Type a reply first'); b.disabled = false; return; }
+      const r = await api(`/api/questions/${id}/reply`, { body: { text: txt } });
+      if (r.error) { toast('WhatsApp did not send: ' + r.error); b.disabled = false; return; }
+      toast(r.test ? 'Saved (test question, nothing sent)' : r.sent ? 'Reply sent on WhatsApp' : 'Saved. WhatsApp is not connected, so nothing was sent.');
+    } else {
+      await api('/api/questions/' + id, { body: { done: !b.dataset.undo } });
+    }
+    document.activeElement.blur();
+    await loadQuestions(); renderQuestions();
+  } catch (err) { toast(err.message); b.disabled = false; }
+});
+
+/* ---------- store information (fact sheet) ---------- */
+function renderFacts() {
+  $('facts').value = storeInfo.facts || '';
+  $('factsMsg').textContent = '';
+  countFacts();
+}
+const countFacts = () => { $('factsCount').textContent = `${$('facts').value.length} / 6000 characters`; };
+$('facts').addEventListener('input', () => { countFacts(); $('factsMsg').textContent = ''; });
+$('factsF').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('factsSave').disabled = true; $('factsMsg').className = 'err';
+  try {
+    const r = await api('/api/store/facts', { method: 'PUT', body: { facts: $('facts').value } });
+    storeInfo.facts = r.facts;
+    $('factsMsg').className = 'err ok'; $('factsMsg').textContent = 'Saved. The bot uses this from the next message.';
+  } catch (err) { $('factsMsg').textContent = err.message; }
+  $('factsSave').disabled = false;
 });
 
 /* ---------- products ---------- */
@@ -438,7 +499,8 @@ async function chat(body, shown) {
     const r = await api('/api/bot-test', { body });
     typing.closest('.msg').remove();
     r.messages.forEach(renderPayload);
-    if (r.messages.some((m) => m.type === 'text' && /^\*Order #\d+ confirmed/.test(m.text.body))) toast('Test order placed. It is on the Orders tab, marked Test.');
+    if (r.messages.some((m) => m.type === 'text' && /#\d{4,}/.test(m.text.body) && /\*/.test(m.text.body)) && /^pay:/.test(body.tap || '')) toast('Test order placed. It is on the Orders tab, marked Test.');
+    loadQuestions();
   } catch (err) { typing.closest('.msg').remove(); bubble('in', `<div class="tx">${esc(err.message)}</div>`); }
   chatBusy = false;
 }
@@ -457,6 +519,7 @@ async function openChat() {
   const tries = ['hi'];
   if (inStock.length >= 2) tries.push(`2 ${word(inStock[0])}, 1 ${word(inStock[Math.floor(inStock.length / 2)])}`);
   if (inStock.length >= 3) tries.push(`${word(inStock[inStock.length - 1])} and ${word(inStock[1])}`);
+  if (storeInfo.ai) tries.push('Do you deliver on Sunday?', 'कल सुबह 2 किलो चीनी भेज देना');
   tries.push('same as last time', 'cart');
   $('tTries').innerHTML = tries.map((t) => `<button>${esc(t)}</button>`).join('');
   if (!chatReady) {

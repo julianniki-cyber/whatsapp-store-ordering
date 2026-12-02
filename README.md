@@ -4,7 +4,7 @@ AI ordering over WhatsApp for many stores, run by one super admin.
 
 - **You (super admin)** create stores in **Store Desk**, give each store owner a login, and connect each store's WhatsApp number.
 - **Each store owner** logs in to Store Desk to add their products, prices and stock, see their orders, pack them and move them along.
-- **Each store's WhatsApp bot** uses that store's own products. Customers type a list in English, Hindi or Hinglish; Claude reads it; the bot builds the cart and takes them through delivery or pickup, address and payment choice. The order appears on that store's dashboard, and the customer gets a WhatsApp message when the store marks it packed, out for delivery or ready.
+- **Each store's WhatsApp bot** uses that store's own products and store information. Customers write in any language (Hindi, Hinglish, Tamil, Kannada, Bengali, English…); Claude reads it and the bot answers in the same language, including its cart messages and buttons. It builds the cart and takes them through delivery or pickup, address and payment choice, and answers questions (hours, delivery area, charges) from the store's fact sheet. The order appears on that store's dashboard, and the customer gets a WhatsApp message when the store marks it packed, out for delivery or ready.
 
 | Page | Address | Who |
 | --- | --- | --- |
@@ -36,6 +36,8 @@ whatsapp-store-ordering/
 - **Open** any store's dashboard, **Edit** its details, give the owner a **New password**, or **Pause** a store (owner logged out, bot stops answering, data kept).
 
 **Store owner**:
+- **Questions**: what the bot couldn't answer from the store information, complaints and requests to talk to someone. Reply from the dashboard; the reply goes out from the store's WhatsApp number.
+- **Store info**: the fact sheet the bot answers from (hours, delivery area, charges, minimum order, payment, returns). Empty lines are never guessed: the bot says the store will reply and the question lands on the Questions tab.
 - **Orders**: new WhatsApp orders appear within 15 seconds. Tick items while packing, then mark the order packed, out for delivery / ready for pickup, delivered, or cancel it. Each step messages the customer.
 - **Products**: add, edit, delete, switch in or out of stock, or import a CSV (download the template). "Words customers use" (Hindi names, spellings) helps the bot understand messages.
 - **Test the bot**: a WhatsApp-style chat running the store's real bot with its products, without WhatsApp. Test orders are marked Test.
@@ -45,7 +47,7 @@ whatsapp-store-ordering/
 
 1. `cd server`, then `npm install`, then `npm start`. With no `DATABASE_URL` it uses a temporary in-memory database and prints a local super admin login.
 2. Open the folder with VS Code **Live Server** and go to `/app/`. On `localhost` the pages find the server at `http://localhost:8787`.
-3. Optional: put `ANTHROPIC_API_KEY` in `server/.env` (copy `.env.example`) so Claude reads messages. Without it the built-in matcher is used.
+3. Optional: put `ANTHROPIC_API_KEY` in `server/.env` (copy `.env.example`) so Claude reads messages. Without it the built-in matcher is used: English and Hindi words in English letters, orders only, replies in English, no answers to questions.
 
 ## Put it online
 
@@ -75,7 +77,7 @@ For each store:
 Notes:
 - A number used by the bot can't stay on the ordinary WhatsApp or WhatsApp Business app at the same time.
 - Free-form replies work within 24 hours of the customer's last message. Status updates after that need approved template messages; the dashboard shows when the window has closed.
-- Meta's messaging charges and limits apply to your WhatsApp Business account. AI cost is per message read; the model is set by `AI_MODEL`.
+- Meta's messaging charges and limits apply to your WhatsApp Business account. AI cost: one Claude call per customer message, plus one more to translate the bot's replies when the customer doesn't write in English. The model is set by `AI_MODEL`.
 - If a WhatsApp catalog is set up in Commerce Manager, its product IDs must match the store's product codes (shown when editing a product).
 
 ## Next steps

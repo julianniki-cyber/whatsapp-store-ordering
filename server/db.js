@@ -13,6 +13,7 @@ const SCHEMA = [
     display_phone TEXT NOT NULL DEFAULT '',
     active BOOLEAN NOT NULL DEFAULT TRUE,
     order_seq INTEGER NOT NULL DEFAULT 1000,
+    facts TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE TABLE IF NOT EXISTS users (
@@ -71,7 +72,23 @@ const SCHEMA = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ,
     UNIQUE (store_id, no)
+  )`,
+  `CREATE TABLE IF NOT EXISTS questions (
+    id SERIAL PRIMARY KEY,
+    store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    phone TEXT NOT NULL,
+    cust TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL,
+    answer TEXT NOT NULL DEFAULT '',
+    reply TEXT NOT NULL DEFAULT '',
+    done BOOLEAN NOT NULL DEFAULT FALSE,
+    test BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`
+];
+// Columns added after the first release. Each runs once; "already exists" errors are ignored.
+const MIGRATIONS = [
+  `ALTER TABLE stores ADD COLUMN IF NOT EXISTS facts TEXT NOT NULL DEFAULT ''`
 ];
 
 let pool;
@@ -98,6 +115,7 @@ function connect() {
 async function init() {
   connect();
   for (const sql of SCHEMA) await pool.query(sql);
+  for (const sql of MIGRATIONS) { try { await pool.query(sql); } catch (e) { /* already there */ } }
 }
 
 const q = (sql, params) => pool.query(sql, params);

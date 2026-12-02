@@ -38,11 +38,37 @@
 <!-- One store's dashboard (store owner, or super admin looking at a store) -->
 <main id="vStore" class="wrap2" hidden>
  <div class="head"><div><h1 id="storeName"></h1><p class="muted" id="storeLine"></p></div>
-  <div class="tabs" role="tablist"><button data-tab="orders" aria-selected="true">Orders</button><button data-tab="products" aria-selected="false">Products</button><button data-tab="test" aria-selected="false">Test the bot</button><button data-tab="settings" aria-selected="false">Settings</button></div></div>
+  <div class="tabs" role="tablist"><button data-tab="orders" aria-selected="true">Orders</button><button data-tab="questions" aria-selected="false">Questions <span class="badge" id="qBadge" hidden></span></button><button data-tab="products" aria-selected="false">Products</button><button data-tab="info" aria-selected="false">Store info</button><button data-tab="test" aria-selected="false">Test the bot</button><button data-tab="settings" aria-selected="false">Settings</button></div></div>
 
  <section id="tOrders">
   <div class="stats" id="stats"></div>
   <div class="ogrid"><div class="olist" id="olist"></div><div class="odet" id="odet"></div></div>
+ </section>
+
+ <section id="tQuestions" hidden>
+  <p class="muted" style="margin:18px 0 12px">Questions the bot couldn't answer from your store information, complaints, and requests to talk to someone. Your reply goes to the customer from your store's WhatsApp number.</p>
+  <div id="qList"></div>
+ </section>
+
+ <section id="tInfo" hidden>
+  <div class="infogrid">
+   <form class="card" id="factsF">
+    <h2>What the bot tells customers</h2>
+    <textarea id="facts" rows="18" maxlength="6000" aria-label="Store information"></textarea>
+    <div class="factbar"><span class="muted small" id="factsCount"></span><button class="pri" id="factsSave">Save</button></div>
+    <p class="err" id="factsMsg" role="status"></p>
+   </form>
+   <div class="infoside">
+    <h2>How it is used</h2>
+    <p>Customers ask things like "do you deliver to HSR Layout?", "kitne baje tak khula hai?" or "minimum order kitna hai?". The bot answers from this page, in the language the customer writes in.</p>
+    <ul>
+     <li>Write plain facts: hours, delivery area, charges, minimum order, payment, returns.</li>
+     <li>Leave a line empty if you are not sure. The bot never guesses: it tells the customer the store will reply, and the question appears on the <b>Questions</b> tab.</li>
+     <li>Prices and stock come from the Products tab, so you don't need to list them here.</li>
+     <li>Try a question on the <b>Test the bot</b> tab after saving.</li>
+    </ul>
+   </div>
+  </div>
  </section>
 
  <section id="tProducts" hidden>
