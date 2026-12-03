@@ -131,7 +131,7 @@ function storeForm(s) {
   return `<form id="storeF">
    <label>Store name<input name="name" required maxlength="80" value="${esc(s.name || '')}"></label>
    <div class="two"><label>Phone shown to customers<input name="displayPhone" maxlength="30" placeholder="+91 98450 00000" value="${esc(s.displayPhone || '')}"></label>
-   <label>WhatsApp phone number ID<input name="waPhoneId" inputmode="numeric" maxlength="40" placeholder="From Meta > WhatsApp > API Setup" value="${esc(s.waPhoneId || '')}"><small>Leave empty until the number is added in Meta.</small></label></div>
+   <label>WhatsApp phone number ID<input name="waPhoneId" inputmode="numeric" maxlength="40" placeholder="From Meta > WhatsApp > API Setup" value="${esc(s.waPhoneId || '')}"><small>Meta: the number\'s Phone number ID. Twilio sandbox: 14155238886. Leave empty until ready.</small></label></div>
    <div class="two"><label>Owner's name<input name="ownerName" maxlength="80" value="${esc(s.ownerName || '')}"></label>
    <label>Owner's login email<input name="ownerEmail" type="email" required maxlength="200" value="${esc(s.ownerEmail || '')}"></label></div>
    ${s.id ? '' : `<label>Password for the owner<input name="ownerPassword" type="text" minlength="8" autocomplete="off" placeholder="Leave empty to create one"></label>

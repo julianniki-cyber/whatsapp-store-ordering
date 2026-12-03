@@ -61,6 +61,18 @@ whatsapp-store-ordering/
 
 Plans: Render's **free Postgres expires after 30 days**; move it to a paid plan (from about $7/month) before stores depend on it. The free web service sleeps after 15 idle minutes, so the first message after a quiet spell takes up to a minute; a paid instance (from about $7/month) stays awake, which matters for a WhatsApp bot.
 
+## Quick demo on WhatsApp: Twilio Sandbox
+
+No Meta app or documents needed. One sandbox number serves one store at a time.
+
+1. Sign up free at twilio.com. Copy the **Account SID** and **Auth Token** from the Console home page.
+2. Render > store-ordering-bot > Environment: add `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`, then save.
+3. Twilio Console > Messaging > Try it out > **Send a WhatsApp message** > **Sandbox settings**: set **When a message comes in** to `https://store-ordering-bot.onrender.com/twilio/whatsapp` (method POST) and save.
+4. Store Desk > Edit the demo store > WhatsApp number ID: `14155238886`.
+5. On each demo phone, send the sandbox's `join <code>` message to +1 415 523 8886 once, then `hi` and a shopping list.
+
+Buttons and lists appear as numbered choices; the customer replies with the number.
+
 ## Connect WhatsApp (one Meta app for all stores)
 
 Once:

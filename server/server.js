@@ -13,6 +13,7 @@
     POST /api/products/sample, GET /api/orders, POST /api/orders/:no/status, POST /api/bot-test       (store owner;
     a super admin passes X-Store-Id)
   - GET/POST /webhook     Meta sends every store's WhatsApp messages here; routed by phone number ID
+  - POST /twilio/whatsapp Twilio (WhatsApp Sandbox) messages; the store whose WhatsApp number ID is the Twilio number
   - POST /demo/parse      the public demo page's AI
   - GET /health
 
@@ -38,6 +39,12 @@ if (cleanKey) process.env.ANTHROPIC_API_KEY = cleanKey;
 
 const PORT = Number(process.env.PORT || 8787);
 const WA_TOKEN = process.env.WA_TOKEN || '';
+// Twilio (an easy WhatsApp route for demos: the Twilio WhatsApp Sandbox).
+const TWILIO_SID = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+const TWILIO_TOKEN = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+const TWILIO_NUMBER = (process.env.TWILIO_WHATSAPP_NUMBER || '+14155238886').replace(/[^\d+]/g, '');
+const TWILIO_READY = Boolean(TWILIO_SID && TWILIO_TOKEN);
+const TWILIO_ID = TWILIO_NUMBER.replace(/\D/g, ''); // what a store's "WhatsApp number ID" holds when it uses Twilio
 const WA_API_VERSION = process.env.WA_API_VERSION || 'v21.0';
 const VERIFY_TOKEN = process.env.WA_VERIFY_TOKEN || '';
 const APP_SECRET = process.env.WA_APP_SECRET || '';
@@ -156,7 +163,55 @@ function describePayload(p) {
   if (!i) return '';
   return i.body.text + '  [' + (i.action.buttons ? i.action.buttons.map((b) => b.reply.title).join(' | ') : i.action.button) + ']';
 }
+/* ---------- Twilio ---------- */
+const isTwilioStore = (store) => TWILIO_READY && store.wa_phone_id === TWILIO_ID;
+async function sendTwilio(to, body) {
+  const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${TWILIO_SID}/Messages.json`, {
+    method: 'POST',
+    headers: { Authorization: 'Basic ' + Buffer.from(TWILIO_SID + ':' + TWILIO_TOKEN).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ From: 'whatsapp:' + TWILIO_NUMBER, To: 'whatsapp:+' + String(to).replace(/\D/g, ''), Body: String(body).slice(0, 1600) })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.message || 'Twilio error ' + res.status);
+  return out;
+}
+// Twilio signs each webhook: HMAC-SHA1 of the full URL plus the sorted form fields.
+function twilioSignatureOk(req, url, params) {
+  const sig = String(req.headers['x-twilio-signature'] || '');
+  if (!sig) return false;
+  const data = Object.keys(params).sort().reduce((acc, k) => acc + k + params[k], url);
+  const expected = crypto.createHmac('sha1', TWILIO_TOKEN).update(Buffer.from(data, 'utf8')).digest('base64');
+  return sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+}
+// The sandbox has no buttons or lists: show them as numbered choices the customer replies with.
+const KEYCAPS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+function toPlainText(payloads) {
+  let n = 0;
+  const options = {};
+  const texts = payloads.map((p) => {
+    if (p.text) return p.text.body;
+    const i = p.interactive;
+    const opts = i.action.buttons ? i.action.buttons.map((b) => ({ id: b.reply.id, title: b.reply.title }))
+      : (i.action.sections || []).flatMap((sec) => sec.rows.map((r) => ({ id: r.id, title: r.title, desc: r.description })));
+    const lines = opts.map((o) => { n++; options[n] = { id: o.id, title: o.title }; return `${KEYCAPS[n - 1] || n + '.'} ${o.title}${o.desc ? ' · ' + o.desc : ''}`; });
+    return [i.body.text, lines.join('\n'), i.footer ? '_' + i.footer.text + '_' : ''].filter(Boolean).join('\n\n');
+  });
+  return { texts, options };
+}
+// "2", "2️⃣" or the choice's own words count as tapping that choice.
+function choiceFrom(text, options) {
+  if (!options) return null;
+  const t = String(text).trim().toLowerCase();
+  const digits = t.replace(/\ufe0f|\u20e3/g, '').replace(/🔟/g, '10').replace(/[.)\s]/g, '');
+  if (/^\d{1,2}$/.test(digits) && options[Number(digits)]) return options[Number(digits)];
+  return Object.values(options).find((o) => o.title.toLowerCase() === t) || null;
+}
+
 async function sendWhatsApp(store, payload) {
+  if (isTwilioStore(store) && !DRY_RUN) {
+    const body = payload.text ? payload.text.body : toPlainText([payload]).texts[0];
+    return sendTwilio(payload.to, body);
+  }
   if (DRY_RUN || !WA_TOKEN || !store.wa_phone_id) {
     log(`[not sent] ${store.name} to ${mask(payload.to)}:`, describePayload(payload).replace(/\n/g, ' / '));
     return { dryRun: true };
@@ -216,7 +271,7 @@ const clean = (p) => { const c = Object.assign({}, p); delete c._native; return 
 
 /* One customer message for one store. Replies are collected, put into the customer's
    language, then delivered in order with deliver(payload). */
-async function handleMessage(store, msg, profileName, deliver, test) {
+async function handleMessage(store, msg, profileName, deliver, test, channel) {
   const cat = await catalog(store.id);
   const r = await q('SELECT * FROM customers WHERE store_id = $1 AND phone = $2', [store.id, msg.from]);
   const row = r.rows[0];
@@ -224,6 +279,11 @@ async function handleMessage(store, msg, profileName, deliver, test) {
   if (profileName) c.name = str(profileName, 80);
   const s = (row && row.chat) || {};
   const outbox = [];
+  if (channel === 'twilio' && msg.type === 'text') {
+    const choice = choiceFrom(msg.text.body, s.options);
+    if (choice) msg = { from: msg.from, type: 'interactive', interactive: { button_reply: { id: choice.id, title: choice.title } } };
+  }
+  let sendList = [];
   try {
     await converse({
       cat, storeName: store.name,
@@ -239,14 +299,22 @@ async function handleMessage(store, msg, profileName, deliver, test) {
   } catch (err) {
     console.error('conversation error:', err);
     outbox.push({ messaging_product: 'whatsapp', to: msg.from, type: 'text', text: { body: 'Sorry, something went wrong. Please send that again.' } });
+  }
+  try {
+    await localize(s.lang, outbox);
+    sendList = outbox.map(clean);
+    if (channel === 'twilio') {
+      const plain = toPlainText(sendList);
+      if (Object.keys(plain.options).length) s.options = plain.options;
+      sendList = plain.texts;
+    }
   } finally {
     const vals = [store.id, msg.from, c.name, c.address, c.lastOrder ? JSON.stringify(c.lastOrder) : null, JSON.stringify(s), new Date()];
     if (row) await q('UPDATE customers SET name = $3, address = $4, last_order = $5, chat = $6, last_msg_at = $7 WHERE store_id = $1 AND phone = $2', vals);
     else await q('INSERT INTO customers (store_id, phone, name, address, last_order, chat, last_msg_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', vals);
   }
-  await localize(s.lang, outbox);
-  for (const p of outbox) {
-    try { await deliver(clean(p)); } catch (err) { log(`sending to ${mask(msg.from)} failed: ${err.message}`); break; }
+  for (const p of sendList) {
+    try { await deliver(p); } catch (err) { log(`sending to ${mask(msg.from)} failed: ${err.message}`); break; }
   }
 }
 
@@ -345,7 +413,7 @@ async function route(req, res, url) {
 
   if (M === 'OPTIONS') return reply(res, 204, {});
   if (M === 'GET' && (at() || at('health'))) {
-    return reply(res, 200, { ok: true, ai: AI_READY, model: ai.MODEL, whatsapp: Boolean(WA_TOKEN), dryRun: DRY_RUN, database: db.isInMemory() ? 'in-memory (data is lost on restart)' : 'postgres' });
+    return reply(res, 200, { ok: true, ai: AI_READY, model: ai.MODEL, whatsapp: Boolean(WA_TOKEN), twilio: TWILIO_READY ? TWILIO_NUMBER : false, dryRun: DRY_RUN, database: db.isInMemory() ? 'in-memory (data is lost on restart)' : 'postgres' });
   }
 
   /* --- WhatsApp webhook --- */
@@ -370,6 +438,35 @@ async function route(req, res, url) {
       log(`webhook: field=${ch.field} phone_number_id=${(v.metadata && v.metadata.phone_number_id) || '-'} messages=${(v.messages || []).length} statuses=${(v.statuses || []).length}`);
     }));
     return onWebhook(parsed).catch((err) => console.error('webhook failed:', err.message));
+  }
+
+  /* --- Twilio WhatsApp (sandbox or a Twilio number): one number for one store --- */
+  if (at('twilio', 'whatsapp') && M === 'POST') {
+    const raw = await readRaw(req, 200000);
+    const params = Object.fromEntries(new URLSearchParams(raw.toString('utf8')));
+    if (!TWILIO_READY) { log('Twilio message arrived but TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN are not set'); res.writeHead(200, { 'Content-Type': 'text/xml' }); return res.end('<Response></Response>'); }
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const urls = [`https://${host}${req.url}`, `http://${host}${req.url}`];
+    if (!urls.some((u) => twilioSignatureOk(req, u, params))) {
+      log('Twilio call rejected: bad signature (check TWILIO_AUTH_TOKEN, and that the sandbox URL is exactly https://' + host + '/twilio/whatsapp)');
+      return reply(res, 403, { error: 'Bad signature' });
+    }
+    res.writeHead(200, { 'Content-Type': 'text/xml' });
+    res.end('<Response></Response>'); // replies go out through Twilio's API afterwards
+    const from = String(params.WaId || params.From || '').replace(/\D/g, '');
+    const to = String(params.To || '').replace(/\D/g, '');
+    log(`twilio: message to ${to} from ${mask(from)}`);
+    if (!from || seen.has(params.MessageSid)) return;
+    seen.add(params.MessageSid);
+    const r = await q('SELECT * FROM stores WHERE wa_phone_id = $1', [to]);
+    const store = r.rows[0];
+    if (!store) { log(`Twilio number ${to} is not set on any store (Store Desk > Edit store > WhatsApp number ID: ${to})`); return; }
+    if (!store.active) { log(`message for paused store ${store.name}; not answered`); return; }
+    const msg = Number(params.NumMedia || 0) > 0 && !params.Body
+      ? { from, type: 'image' }
+      : { from, type: 'text', text: { body: String(params.Body || '') } };
+    enqueue(store.id + ':' + from, () => handleMessage(store, msg, params.ProfileName, (text) => (DRY_RUN ? (log(`[not sent] ${store.name} to ${mask(from)}:`, text.replace(/\n/g, ' / ')), Promise.resolve()) : sendTwilio(from, text)), false, 'twilio'));
+    return;
   }
 
   /* --- public demo page --- */
@@ -509,7 +606,7 @@ async function route(req, res, url) {
     const sid = store.id;
 
     if (at('api', 'store') && M === 'GET') {
-      return reply(res, 200, { store: storeOut(store), facts: store.facts || '', whatsappConnected: Boolean(store.wa_phone_id && WA_TOKEN && !DRY_RUN), ai: AI_READY });
+      return reply(res, 200, { store: storeOut(store), facts: store.facts || '', whatsappConnected: Boolean(store.wa_phone_id && (WA_TOKEN || isTwilioStore(store)) && !DRY_RUN), ai: AI_READY });
     }
     if (at('api', 'store', 'facts') && M === 'PUT') {
       const { facts } = await body(req, 50000);
@@ -708,6 +805,7 @@ const server = http.createServer(async (req, res) => {
     console.log(`Store ordering server on port ${PORT}`);
     console.log('  Database: ', db.isInMemory() ? 'in-memory (set DATABASE_URL to keep data)' : 'Postgres');
     console.log('  AI:       ', AI_READY ? 'on (' + ai.MODEL + ')' : 'off (set ANTHROPIC_API_KEY); using the built-in matcher');
+    console.log('  Twilio:   ', TWILIO_READY ? `on (${TWILIO_NUMBER}); give a store WhatsApp number ID ${TWILIO_ID}` : 'off');
     console.log('  WhatsApp: ', WA_TOKEN ? (DRY_RUN ? 'token set, DRY_RUN on (replies are printed, not sent)' : 'live') : 'no WA_TOKEN (replies are printed here)');
   });
 })().catch((err) => { console.error('Could not start:', err); process.exit(1); });
