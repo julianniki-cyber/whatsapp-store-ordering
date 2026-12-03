@@ -27,8 +27,20 @@ echo "   Token is valid. Expires: $(echo "$DBG" | json "import datetime; e=d['da
 
 WABAS=$(echo "$DBG" | json "print(' '.join(sorted({i for s in d['data'].get('granular_scopes',[]) if s.get('scope') in ('whatsapp_business_management','whatsapp_business_messaging') for i in s.get('target_ids',[])})))")
 if [ -z "$WABAS" ]; then
-  echo "   This token can't see any WhatsApp Business Account. Generate the token from the WhatsApp 'Try it out' page."
-  exit 1
+  # Temporary tokens often don't name the account: look through the user's business portfolios.
+  for B in $(curl -s -m 20 -H "Authorization: Bearer $T" "$G/me/businesses?fields=id" | json "print(' '.join(b['id'] for b in d.get('data',[])))"); do
+    for E in owned_whatsapp_business_accounts client_whatsapp_business_accounts; do
+      WABAS="$WABAS $(curl -s -m 20 -H "Authorization: Bearer $T" "$G/$B/$E?fields=id" | json "print(' '.join(w['id'] for w in d.get('data',[])))")"
+    done
+  done
+  WABAS=$(echo $WABAS)
+fi
+if [ -z "$WABAS" ]; then
+  echo "   Couldn't find the WhatsApp Business Account automatically."
+  echo "   Find its ID in business.facebook.com/settings > Accounts > WhatsApp accounts (the ID under the name),"
+  read -r -p "   then paste it here and press Enter: " WABAS
+  WABAS=$(echo "$WABAS" | tr -cd '0-9')
+  if [ -z "$WABAS" ]; then echo "   No ID entered."; exit 1; fi
 fi
 
 for W in $WABAS; do
