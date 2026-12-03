@@ -368,7 +368,9 @@ function renderProducts() {
   const out = products.filter((p) => !p.inStock).length;
   $('pcount').textContent = products.length ? `${products.length} product${products.length === 1 ? '' : 's'}${out ? ` · ${out} out of stock` : ''}${q ? ` · ${list.length} shown` : ''}` : '';
   $('pEmpty').hidden = products.length > 0;
+  renderCatBar();
   $('ptbody').innerHTML = list.map((p) => `<tr>
+    <td class="ptd">${p.image ? `<img class="thumb" src="${esc(CFG.serverUrl + p.image)}" alt="" loading="lazy">` : `<span class="nothumb" title="No photo">${esc(p.name.slice(0, 1))}</span>`}</td>
     <td class="pname"><b>${esc(p.name)}</b>${p.brand ? `<small>${esc(p.brand)}</small>` : ''}</td>
     <td>${esc(p.label)}</td><td>${esc(p.category)}</td>
     <td class="al">${esc(p.aliases.split(' ').slice(0, 6).join(', '))}</td>
@@ -390,6 +392,9 @@ function productDialog(p) {
   const cats = [...new Set(products.map((x) => x.category))].sort();
   const v = p || { name: '', brand: '', sizeValue: '', sizeUnit: 'g', label: '', price: '', category: '', aliases: '', inStock: true };
   dialog(p ? 'Edit product' : 'Add product', `<form id="prodF">
+    <div class="photo"><div class="pv" id="pPrev">${p && p.image ? `<img src="${esc(CFG.serverUrl + p.image)}" alt="">` : '<span>No photo</span>'}</div>
+     <div class="pacts"><label class="filebtn">${p && p.image ? 'Change photo' : 'Add photo'}<input type="file" id="pFile" accept="image/*"></label>${p && p.image ? '<button type="button" id="pRm" class="rowbtn">Remove photo</button>' : ''}
+     <small>Needed for the WhatsApp catalog. A square photo on a plain background, at least 500 × 500, looks best.</small></div></div>
     <label>Product name<input name="name" required maxlength="80" value="${esc(v.name)}" placeholder="Amul Gold Milk"></label>
     <div class="two"><label>Brand<input name="brand" maxlength="60" value="${esc(v.brand)}"></label>
     <label>Price (₹)<input name="price" type="number" min="0" step="0.01" required value="${esc(v.price)}"></label></div>
@@ -403,15 +408,31 @@ function productDialog(p) {
     <p class="err" id="pfErr"></p>
     <div class="dbtns">${p ? '<button type="button" id="pDel" class="warnbtn" style="margin-right:auto">Delete</button>' : ''}<button type="button" data-close>Cancel</button><button class="pri">${p ? 'Save' : 'Add product'}</button></div></form>`, (b) => {
     const f = b.querySelector('form');
+    let photo = null; // a new photo waiting to be uploaded with Save
+    b.querySelector('#pFile').addEventListener('change', async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      try {
+        photo = await resizePhoto(file);
+        b.querySelector('#pPrev').innerHTML = `<img src="${photo.data}" alt="">`;
+        b.querySelector('#pfErr').textContent = photo.small ? 'This photo is small; Meta may reject it from the catalog. Use one at least 500 × 500 if you can.' : '';
+      } catch (err) { b.querySelector('#pfErr').textContent = err.message; }
+    });
+    const rm = b.querySelector('#pRm');
+    if (rm) rm.addEventListener('click', async () => {
+      try { await api(`/api/products/${p.id}/image`, { method: 'DELETE' }); b.querySelector('#pPrev').innerHTML = '<span>No photo</span>'; rm.remove(); photo = null; toast('Photo removed'); loadProducts(); }
+      catch (err) { b.querySelector('#pfErr').textContent = err.message; }
+    });
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(f).entries());
       d.inStock = f.inStock.checked;
       if (p && (String(d.sizeValue) !== String(p.sizeValue) || d.sizeUnit !== p.sizeUnit) && d.label === p.label) d.label = '';
+      f.querySelector('.pri').disabled = true;
       try {
         const r = p ? await api('/api/products/' + p.id, { method: 'PUT', body: d }) : await api('/api/products', { body: d });
+        if (photo) await api(`/api/products/${r.product.id}/image`, { body: { data: photo.data } });
         closeDialog(); toast(p ? 'Saved' : `Added ${r.product.name}`); loadProducts();
-      } catch (err) { b.querySelector('#pfErr').textContent = err.message; }
+      } catch (err) { b.querySelector('#pfErr').textContent = err.message; f.querySelector('.pri').disabled = false; }
     });
     const del = b.querySelector('#pDel');
     if (del) del.addEventListener('click', async () => {
@@ -420,6 +441,60 @@ function productDialog(p) {
     });
   });
 }
+// Shrinks a photo on the device (max 1000 px, JPEG) before it is uploaded.
+function resizePhoto(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1000 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      let data = c.toDataURL('image/jpeg', 0.85);
+      if (data.length > 1.1e6) data = c.toDataURL('image/jpeg', 0.7);
+      resolve({ data, small: Math.min(img.width, img.height) < 500 });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That file could not be opened as a photo.')); };
+    img.src = url;
+  });
+}
+
+/* ---------- WhatsApp catalog setup ---------- */
+function renderCatBar() {
+  if (!storeInfo || !products.length) { $('catBar').hidden = true; return; }
+  const withPhoto = products.filter((p) => p.image).length;
+  $('catBar').hidden = false;
+  $('catBar').innerHTML = `<span><b>WhatsApp catalog:</b> ${withPhoto} of ${products.length} products have photos (only those appear). ${storeInfo.catalogId ? `Connected to catalog ${esc(storeInfo.catalogId)}.` : 'Not connected yet.'}</span><button class="rowbtn" id="catSetup">${storeInfo.catalogId ? 'Catalog settings' : 'Set up catalog'}</button>`;
+}
+$('catBar').addEventListener('click', (e) => { if (e.target.id === 'catSetup') catalogDialog(); });
+function catalogDialog() {
+  const feed = CFG.serverUrl + storeInfo.feedPath;
+  dialog('WhatsApp catalog', `<p>Customers tap <b>View catalog</b> in WhatsApp, browse your products with photos, add them to a cart and send it. Set it up once in Meta; after that Store Desk keeps it up to date.</p>
+   <ol class="steps">
+    <li>Add photos to your products here. Only products with a photo go into the catalog.</li>
+    <li>Open <a href="https://business.facebook.com/commerce" target="_blank" rel="noopener">Meta Commerce Manager</a>, choose <b>Add catalog</b> → <b>E-commerce</b> → upload product info, and name it after the store.</li>
+    <li>In the new catalog: <b>Catalog → Data sources → Add items → Data feed</b>, choose <b>Use a URL</b>, paste the link below and set the schedule to <b>Hourly</b>.
+      <div class="feedrow"><input readonly id="feedUrl" value="${esc(feed)}" aria-label="Feed link"><button type="button" class="rowbtn" id="cpyFeed">Copy</button></div>
+      <small class="muted">Keep this link private: it lists your products and prices.</small></li>
+    <li>Copy the <b>catalog ID</b> (under the catalog name) and paste it here:
+      <div class="feedrow"><input id="catId" inputmode="numeric" placeholder="e.g. 1234567890123456" value="${esc(storeInfo.catalogId)}"><button type="button" class="pri" id="catSave">Save</button></div></li>
+    <li>In <a href="https://business.facebook.com/wa/manage/" target="_blank" rel="noopener">WhatsApp Manager</a> → <b>Account tools → Catalog</b>, pick this catalog and <b>Connect</b>. Turn on <b>Show catalog</b> and <b>Add to cart</b>.</li>
+   </ol>
+   <p class="muted small">Meta renames menus from time to time; look for these words. Try it first on the Test the bot tab: it shows the catalog with your photos.</p>
+   <p class="err" id="catErr"></p>
+   <div class="dbtns"><button type="button" class="pri" data-close>Done</button></div>`, (b) => {
+    b.querySelector('#cpyFeed').addEventListener('click', async () => { try { await navigator.clipboard.writeText(feed); toast('Feed link copied'); } catch (_) { b.querySelector('#feedUrl').select(); toast('Press Cmd/Ctrl + C to copy'); } });
+    b.querySelector('#catSave').addEventListener('click', async () => {
+      try { const r = await api('/api/store/catalog', { method: 'PUT', body: { catalogId: b.querySelector('#catId').value } }); storeInfo.catalogId = r.catalogId; renderCatBar(); toast(r.catalogId ? 'Catalog ID saved' : 'Catalog disconnected'); }
+      catch (err) { b.querySelector('#catErr').textContent = err.message; }
+    });
+  });
+}
+
 $('addSample').addEventListener('click', async () => {
   try { const r = await api('/api/products/sample', { body: {} }); toast(`Added ${r.added} sample products. Edit prices to match your store.`); loadProducts(); } catch (err) { toast(err.message); }
 });
@@ -479,6 +554,16 @@ function bubble(side, html) {
 function renderPayload(p) {
   if (p.type === 'text') { bubble('in', `<div class="tx">${fmt(p.text.body)}</div>`); return; }
   const i = p.interactive;
+  if (i.type === 'catalog_message' || i.type === 'product_list') {
+    const w = bubble('in', `${i.header ? `<div class="tx"><b>${esc(i.header.text)}</b></div>` : ''}<div class="tx">${fmt(i.body.text)}</div>`);
+    const box = document.createElement('div');
+    box.className = 'cards';
+    box.innerHTML = (i.type === 'catalog_message' ? '<button class="viewcat" data-viewcat>View catalog</button>' : '')
+      + `<div class="clist"${i.type === 'catalog_message' ? ' hidden' : ''}>${(p._cards || []).map((c) => `<div class="pcard" data-id="${esc(c.id)}" data-q="0">${c.image ? `<img src="${esc(CFG.serverUrl + c.image)}" alt="" loading="lazy">` : '<span class="nothumb"></span>'}<span class="cn">${esc(c.name)}<small>${esc(c.label)} · ${inr(c.price)}</small></span><span class="qb"><button data-dq="-1" aria-label="One less">−</button><b>0</b><button data-dq="1" aria-label="One more">+</button></span></div>`).join('')}
+        <button class="sendcart" data-sendcart disabled>Send to business</button></div>`;
+    w.append(box); scrollChat();
+    return;
+  }
   const w = bubble('in', `<div class="tx">${fmt(i.body.text)}</div>${i.footer ? `<div class="ft">${esc(i.footer.text)}</div>` : ''}`);
   const box = document.createElement('div');
   if (i.type === 'button') {
@@ -505,6 +590,23 @@ async function chat(body, shown) {
   chatBusy = false;
 }
 $('tMsgs').addEventListener('click', (e) => {
+  // The WhatsApp catalog, simulated: View catalog, + / -, Send to business.
+  const t = e.target.closest('button');
+  if (t && t.dataset.viewcat !== undefined) { t.nextElementSibling.hidden = !t.nextElementSibling.hidden; scrollChat(); return; }
+  if (t && t.dataset.dq) {
+    const card = t.closest('.pcard'), q = Math.max(0, Math.min(99, Number(card.dataset.q) + Number(t.dataset.dq)));
+    card.dataset.q = q; card.querySelector('.qb b').textContent = q;
+    const n = [...card.parentElement.querySelectorAll('.pcard')].reduce((s, c) => s + Number(c.dataset.q), 0);
+    const send = card.parentElement.querySelector('[data-sendcart]');
+    send.disabled = !n; send.textContent = n ? `Send to business · ${n} item${n > 1 ? 's' : ''}` : 'Send to business';
+    return;
+  }
+  if (t && t.dataset.sendcart !== undefined && !chatBusy) {
+    const items = [...t.parentElement.querySelectorAll('.pcard')].filter((c) => Number(c.dataset.q) > 0).map((c) => ({ id: c.dataset.id, qty: Number(c.dataset.q) }));
+    t.closest('.cards').querySelectorAll('button').forEach((x) => { x.disabled = true; });
+    chat({ order: items }, `🛒 ${items.reduce((s, x) => s + x.qty, 0)} items sent from the catalog`);
+    return;
+  }
   const b = e.target.closest('button[data-tap]'); if (!b || chatBusy) return;
   b.parentElement.querySelectorAll('button').forEach((x) => { x.disabled = true; });
   chat({ tap: b.dataset.tap }, b.dataset.title || b.textContent);

@@ -14,6 +14,8 @@ const SCHEMA = [
     active BOOLEAN NOT NULL DEFAULT TRUE,
     order_seq INTEGER NOT NULL DEFAULT 1000,
     facts TEXT NOT NULL DEFAULT '',
+    feed_key TEXT NOT NULL DEFAULT '',
+    catalog_id TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE TABLE IF NOT EXISTS users (
@@ -43,6 +45,7 @@ const SCHEMA = [
     category TEXT NOT NULL DEFAULT 'Other',
     aliases TEXT NOT NULL DEFAULT '',
     in_stock BOOLEAN NOT NULL DEFAULT TRUE,
+    image_ver INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (store_id, code)
   )`,
@@ -84,11 +87,22 @@ const SCHEMA = [
     done BOOLEAN NOT NULL DEFAULT FALSE,
     test BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS product_images (
+    product_id INTEGER PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+    store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    content_type TEXT NOT NULL,
+    data TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`
 ];
 // Columns added after the first release. Each runs once; "already exists" errors are ignored.
 const MIGRATIONS = [
-  `ALTER TABLE stores ADD COLUMN IF NOT EXISTS facts TEXT NOT NULL DEFAULT ''`
+  `ALTER TABLE stores ADD COLUMN IF NOT EXISTS facts TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE stores ADD COLUMN IF NOT EXISTS feed_key TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE stores ADD COLUMN IF NOT EXISTS catalog_id TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE products ADD COLUMN IF NOT EXISTS image_ver INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE questions ADD COLUMN IF NOT EXISTS reply TEXT NOT NULL DEFAULT ''`
 ];
 
 let pool;

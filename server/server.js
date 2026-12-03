@@ -65,7 +65,8 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 /* ---------- products ---------- */
 const productOut = (r) => ({
   id: r.id, code: r.code, name: r.name, brand: r.brand, sizeValue: Number(r.size_value), sizeUnit: r.size_unit,
-  label: r.label, price: Number(r.price), category: r.category, aliases: r.aliases, inStock: r.in_stock
+  label: r.label, price: Number(r.price), category: r.category, aliases: r.aliases, inStock: r.in_stock,
+  imageVer: Number(r.image_ver) || 0, image: r.image_ver ? `/img/${r.store_id}/${r.code}.jpg?v=${r.image_ver}` : ''
 });
 const str = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -117,6 +118,67 @@ async function takenCodes(client, storeId) {
 
 /* ---------- stores ---------- */
 const storeOut = (s) => ({ id: s.id, name: s.name, displayPhone: s.display_phone, waPhoneId: s.wa_phone_id || '', active: s.active, createdAt: s.created_at });
+// Each store's product feed has a private key in its address, so only Meta (given the link) reads it.
+async function feedKey(store) {
+  if (store.feed_key) return store.feed_key;
+  const key = crypto.randomBytes(12).toString('hex');
+  await q("UPDATE stores SET feed_key = $2 WHERE id = $1 AND feed_key = ''", [store.id, key]);
+  const r = await q('SELECT feed_key FROM stores WHERE id = $1', [store.id]);
+  store.feed_key = r.rows[0].feed_key;
+  return store.feed_key;
+}
+// This server's public address, for links Meta follows (photos, product pages).
+function baseUrl(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0] || (req.socket.encrypted ? 'https' : 'http');
+  return `${proto}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+}
+// One product in Meta's catalog format (used by the feed and by instant updates).
+function catalogItem(store, r, base) {
+  const name = String(r.name);
+  return {
+    id: r.code,
+    title: name.slice(0, 150),
+    description: `${name} ${r.label}${r.brand ? ' · ' + r.brand : ''}`.slice(0, 5000),
+    availability: r.in_stock ? 'in stock' : 'out of stock',
+    condition: 'new',
+    price: `${Number(r.price).toFixed(2)} INR`,
+    link: `${base}/p/${store.id}/${encodeURIComponent(r.code)}`,
+    image_link: `${base}/img/${store.id}/${encodeURIComponent(r.code)}.jpg?v=${r.image_ver}`,
+    brand: (r.brand || store.name).slice(0, 100),
+    product_type: r.category
+  };
+}
+// Sends product changes to the store's WhatsApp catalog straight away (stock, prices, photos).
+// Needs the token to have catalog_management; otherwise the feed brings changes on Meta's schedule.
+function syncCatalog(store, rows, base, removedCodes) {
+  if (!store.catalog_id || store.catalog_id === 'preview' || !WA_TOKEN || DRY_RUN) return;
+  const requests = rows.filter((r) => r.image_ver > 0).map((r) => ({ method: 'UPDATE', data: catalogItem(store, r, base) }))
+    .concat((removedCodes || []).map((code) => ({ method: 'DELETE', data: { id: code } })));
+  for (let i = 0; i < requests.length; i += 1000) {
+    fetch(`https://graph.facebook.com/${WA_API_VERSION}/${store.catalog_id}/items_batch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + WA_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_type: 'PRODUCT_ITEM', allow_upsert: true, requests: requests.slice(i, i + 1000) })
+    }).then((res) => res.json()).then((out) => {
+      if (out.error) log(`catalog update for ${store.name} failed: ${out.error.message} (the feed will bring the change instead)`);
+      else if (out.validation_status && out.validation_status.some((v) => (v.errors || []).length)) log(`catalog update for ${store.name}: some items were rejected`, JSON.stringify(out.validation_status).slice(0, 300));
+    }).catch((err) => log(`catalog update for ${store.name} failed: ${err.message}`));
+  }
+}
+const csvCell = (v) => { const t = String(v == null ? '' : v).replace(/[\r\n]+/g, ' '); return /[",]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+const escHtml = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Checks an uploaded photo (data URL). Returns { type, data } or throws.
+function readPhoto(dataUrl) {
+  const m = String(dataUrl || '').match(/^data:(image\/(jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!m) throw new HttpError(400, 'Send the photo as a JPEG, PNG or WebP image.');
+  const buf = Buffer.from(m[3], 'base64');
+  if (buf.length > 900 * 1024) throw new HttpError(400, 'That photo is too large. Use one under 900 KB.');
+  const sig = buf.slice(0, 12).toString('hex');
+  const ok = m[2] === 'jpeg' ? sig.startsWith('ffd8ff') : m[2] === 'png' ? sig.startsWith('89504e47') : (sig.startsWith('52494646') && buf.slice(8, 12).toString() === 'WEBP');
+  if (!ok) throw new HttpError(400, 'That file is not a valid image.');
+  return { type: m[1], data: m[3] };
+}
 const MAX_FACTS = 6000;
 // Starting fact sheet for a new store. The bot leaves blank lines alone and says it will check with the store.
 const factsTemplate = (name, phone) => `Store: ${name}
@@ -161,7 +223,7 @@ function describePayload(p) {
   const i = p.interactive;
   if (p.text) return p.text.body;
   if (!i) return '';
-  return i.body.text + '  [' + (i.action.buttons ? i.action.buttons.map((b) => b.reply.title).join(' | ') : i.action.button) + ']';
+  return i.body.text + '  [' + (i.action.buttons ? i.action.buttons.map((b) => b.reply.title).join(' | ') : i.action.button || i.type) + ']';
 }
 /* ---------- Twilio ---------- */
 const isTwilioStore = (store) => TWILIO_READY && store.wa_phone_id === TWILIO_ID;
@@ -189,6 +251,7 @@ function toPlainText(payloads) {
   let n = 0;
   const options = {};
   const texts = payloads.map((p) => {
+    if (p._alt) p = p._alt; // catalogs can't be shown here: use the plain version
     if (p.text) return p.text.body;
     const i = p.interactive;
     const opts = i.action.buttons ? i.action.buttons.map((b) => ({ id: b.reply.id, title: b.reply.title }))
@@ -242,15 +305,17 @@ function textSlots(payloads) {
   for (const p of payloads) {
     if (p._native) continue;
     if (p.text) slots.push({ o: p.text, k: 'body', max: 4096 });
+    if (p._alt) slots.push(...textSlots([p._alt]));
     const i = p.interactive;
     if (!i) continue;
+    if (i.header && i.header.text) slots.push({ o: i.header, k: 'text', max: 60 });
     slots.push({ o: i.body, k: 'text', max: 1024 });
     if (i.footer) slots.push({ o: i.footer, k: 'text', max: 60 });
     if (i.action.buttons) i.action.buttons.forEach((b) => slots.push({ o: b.reply, k: 'title', max: 20 }));
     if (i.action.button) slots.push({ o: i.action, k: 'button', max: 20 });
     (i.action.sections || []).forEach((sec) => {
       if (sec.title) slots.push({ o: sec, k: 'title', max: 24 });
-      sec.rows.forEach((r) => { slots.push({ o: r, k: 'title', max: 24 }); if (r.description) slots.push({ o: r, k: 'description', max: 72 }); });
+      (sec.rows || []).forEach((r) => { slots.push({ o: r, k: 'title', max: 24 }); if (r.description) slots.push({ o: r, k: 'description', max: 72 }); });
     });
   }
   return slots;
@@ -267,7 +332,8 @@ async function localize(lang, payloads) {
   }
   return payloads;
 }
-const clean = (p) => { const c = Object.assign({}, p); delete c._native; return c; };
+// Removes the app's own notes (_native, _alt, _cards) before a payload goes to WhatsApp.
+const clean = (p) => Object.fromEntries(Object.entries(p).filter(([k]) => !k.startsWith('_')));
 
 /* One customer message for one store. Replies are collected, put into the customer's
    language, then delivered in order with deliver(payload). */
@@ -287,6 +353,9 @@ async function handleMessage(store, msg, profileName, deliver, test, channel) {
   try {
     await converse({
       cat, storeName: store.name,
+      // The Store Desk test chat previews the catalog even before it is connected in Meta.
+      catalogId: store.catalog_id || (test ? 'preview' : ''),
+      imageUrl: (p) => `/img/${store.id}/${encodeURIComponent(p.id)}.jpg?v=${p.img}`,
       send: async (p) => { outbox.push(p); },
       parseText: (text) => parseText(cat, text),
       understand: AI_READY ? (text, o) => ai.understand(cat, { storeName: store.name, facts: store.facts, history: o.history, cart: o.cart, text }) : null,
@@ -302,9 +371,9 @@ async function handleMessage(store, msg, profileName, deliver, test, channel) {
   }
   try {
     await localize(s.lang, outbox);
-    sendList = outbox.map(clean);
+    sendList = test ? outbox : outbox.map(clean);
     if (channel === 'twilio') {
-      const plain = toPlainText(sendList);
+      const plain = toPlainText(outbox);
       if (Object.keys(plain.options).length) s.options = plain.options;
       sendList = plain.texts;
     }
@@ -414,6 +483,39 @@ async function route(req, res, url) {
   if (M === 'OPTIONS') return reply(res, 204, {});
   if (M === 'GET' && (at() || at('health'))) {
     return reply(res, 200, { ok: true, ai: AI_READY, model: ai.MODEL, whatsapp: Boolean(WA_TOKEN), twilio: TWILIO_READY ? TWILIO_NUMBER : false, dryRun: DRY_RUN, database: db.isInMemory() ? 'in-memory (data is lost on restart)' : 'postgres' });
+  }
+
+  /* --- public: product photos, product pages and the catalog feed (Meta reads these) --- */
+  if (M === 'GET' && at('img', '*', '*')) {
+    const code = decodeURIComponent(parts[2]).replace(/\.jpg$/, '');
+    const r = await q('SELECT i.content_type, i.data FROM product_images i JOIN products p ON p.id = i.product_id WHERE p.store_id = $1 AND p.code = $2', [Number(parts[1]) || 0, code]);
+    if (!r.rows.length) return reply(res, 404, { error: 'No photo' });
+    const buf = Buffer.from(r.rows[0].data, 'base64');
+    res.writeHead(200, { 'Content-Type': r.rows[0].content_type, 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' });
+    return res.end(buf);
+  }
+  if (M === 'GET' && at('p', '*', '*')) {
+    const store = await getStore(Number(parts[1]) || 0);
+    const r = store ? await q('SELECT * FROM products WHERE store_id = $1 AND code = $2', [store.id, decodeURIComponent(parts[2])]) : { rows: [] };
+    const p = r.rows[0];
+    if (!p) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Product not found'); }
+    const wa = String(store.display_phone || '').replace(/\D/g, '');
+    const order = wa ? `https://wa.me/${wa}?text=${encodeURIComponent(`1 ${p.name} ${p.label}`)}` : '';
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHtml(p.name)} · ${escHtml(store.name)}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:24px;max-width:520px;color:#13201b}img{width:100%;border-radius:14px;background:#f3f0ea}h1{font-size:26px;margin:16px 0 4px}a{display:inline-block;margin-top:16px;background:#0f6e5e;color:#fff;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:600}</style></head>
+<body>${p.image_ver ? `<img src="/img/${store.id}/${encodeURIComponent(p.code)}.jpg?v=${p.image_ver}" alt="">` : ''}<h1>${escHtml(p.name)}</h1><p>${escHtml(p.label)}${p.brand ? ' · ' + escHtml(p.brand) : ''}<br><b>₹${escHtml(Number(p.price).toFixed(2))}</b> · ${p.in_stock ? 'In stock' : 'Out of stock'}</p><p>${escHtml(store.name)}</p>${order ? `<a href="${escHtml(order)}">Order on WhatsApp</a>` : ''}</body></html>`);
+  }
+  if (M === 'GET' && at('feed', '*', '*')) {
+    const store = await getStore(Number(parts[1]) || 0);
+    const key = parts[2].replace(/\.csv$/, '');
+    if (!store || !store.feed_key || key.length !== store.feed_key.length || !crypto.timingSafeEqual(Buffer.from(key), Buffer.from(store.feed_key))) return reply(res, 404, { error: 'Not found' });
+    const r = await q('SELECT * FROM products WHERE store_id = $1 AND image_ver > 0 ORDER BY category, name', [store.id]);
+    const base = baseUrl(req);
+    const cols = ['id', 'title', 'description', 'availability', 'condition', 'price', 'link', 'image_link', 'brand', 'product_type'];
+    const csv = [cols.join(',')].concat(r.rows.map((row) => { const it = catalogItem(store, row, base); return cols.map((c) => csvCell(it[c])).join(','); })).join('\n') + '\n';
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(csv);
   }
 
   /* --- WhatsApp webhook --- */
@@ -606,7 +708,13 @@ async function route(req, res, url) {
     const sid = store.id;
 
     if (at('api', 'store') && M === 'GET') {
-      return reply(res, 200, { store: storeOut(store), facts: store.facts || '', whatsappConnected: Boolean(store.wa_phone_id && (WA_TOKEN || isTwilioStore(store)) && !DRY_RUN), ai: AI_READY });
+      return reply(res, 200, { store: storeOut(store), facts: store.facts || '', catalogId: store.catalog_id || '', feedPath: `/feed/${store.id}/${await feedKey(store)}.csv`, whatsappConnected: Boolean(store.wa_phone_id && (WA_TOKEN || isTwilioStore(store)) && !DRY_RUN), ai: AI_READY });
+    }
+    if (at('api', 'store', 'catalog') && M === 'PUT') {
+      const id = str((await body(req, 2000)).catalogId, 40).replace(/\D/g, '');
+      await q('UPDATE stores SET catalog_id = $2 WHERE id = $1', [sid, id]);
+      if (id) { store.catalog_id = id; const r = await q('SELECT * FROM products WHERE store_id = $1 AND image_ver > 0', [sid]); syncCatalog(store, r.rows, baseUrl(req)); }
+      return reply(res, 200, { catalogId: id });
     }
     if (at('api', 'store', 'facts') && M === 'PUT') {
       const { facts } = await body(req, 50000);
@@ -704,12 +812,31 @@ async function route(req, res, url) {
       dropCatalog(sid);
       return reply(res, 200, { added });
     }
+    if (at('api', 'products', '*', 'image') && (M === 'POST' || M === 'DELETE')) {
+      const r0 = await q('SELECT * FROM products WHERE id = $1 AND store_id = $2', [Number(parts[2]), sid]);
+      const old = r0.rows[0];
+      if (!old) throw new HttpError(404, 'Product not found.');
+      await q('DELETE FROM product_images WHERE product_id = $1', [old.id]);
+      let r;
+      if (M === 'POST') {
+        const photo = readPhoto((await body(req, 1.3e6)).data);
+        await q('INSERT INTO product_images (product_id, store_id, content_type, data) VALUES ($1, $2, $3, $4)', [old.id, sid, photo.type, photo.data]);
+        r = await q('UPDATE products SET image_ver = image_ver + 1 WHERE id = $1 RETURNING *', [old.id]);
+        syncCatalog(store, r.rows, baseUrl(req));
+      } else {
+        r = await q('UPDATE products SET image_ver = 0 WHERE id = $1 RETURNING *', [old.id]);
+        syncCatalog(store, [], baseUrl(req), [old.code]);
+      }
+      dropCatalog(sid);
+      return reply(res, 200, { product: productOut(r.rows[0]) });
+    }
     if (at('api', 'products', '*') && (M === 'PUT' || M === 'DELETE')) {
       const r0 = await q('SELECT * FROM products WHERE id = $1 AND store_id = $2', [Number(parts[2]), sid]);
       const old = r0.rows[0];
       if (!old) throw new HttpError(404, 'Product not found.');
       if (M === 'DELETE') {
         await q('DELETE FROM products WHERE id = $1', [old.id]);
+        if (old.image_ver) syncCatalog(store, [], baseUrl(req), [old.code]);
         dropCatalog(sid);
         return reply(res, 200, { ok: true });
       }
@@ -719,6 +846,7 @@ async function route(req, res, url) {
       const r = await q('UPDATE products SET name=$2, brand=$3, size_value=$4, size_unit=$5, label=$6, price=$7, category=$8, aliases=$9, in_stock=$10 WHERE id=$1 RETURNING *',
         [old.id, p.name, p.brand, p.sizeValue, p.sizeUnit, p.label, p.price, p.category, p.aliases, p.inStock]);
       dropCatalog(sid);
+      syncCatalog(store, r.rows, baseUrl(req));
       return reply(res, 200, { product: productOut(r.rows[0]) });
     }
 
@@ -755,12 +883,14 @@ async function route(req, res, url) {
     // Try the store's bot without WhatsApp. Replies come back instead of being sent.
     if (at('api', 'bot-test') && M === 'POST') {
       if (limited('test:' + user.id, 120, 3600e3)) throw new HttpError(429, 'That is a lot of test messages. Try again in a while.');
-      const b = await body(req, 5000);
+      const b = await body(req, 20000);
       const phone = 'test-' + user.id;
       if (b.reset) { await q('DELETE FROM customers WHERE store_id = $1 AND phone = $2', [sid, phone]); return reply(res, 200, { messages: [] }); }
-      const msg = b.tap
-        ? { from: phone, type: 'interactive', interactive: { button_reply: { id: str(b.tap, 100) } } }
-        : { from: phone, type: 'text', text: { body: str(b.text, 1000) } };
+      const msg = Array.isArray(b.order)
+        ? { from: phone, type: 'order', order: { product_items: b.order.slice(0, 100).map((x) => ({ product_retailer_id: str(x.id, 60), quantity: Math.max(1, Math.min(99, Number(x.qty) || 1)) })) } }
+        : b.tap
+          ? { from: phone, type: 'interactive', interactive: { button_reply: { id: str(b.tap, 100) } } }
+          : { from: phone, type: 'text', text: { body: str(b.text, 1000) } };
       const out = [];
       await enqueue(sid + ':' + phone, () => handleMessage(store, msg, user.name || 'Test', async (p) => { out.push(p); return {}; }, true));
       return reply(res, 200, { messages: out });

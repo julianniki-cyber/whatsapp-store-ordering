@@ -61,6 +61,17 @@ whatsapp-store-ordering/
 
 Plans: Render's **free Postgres expires after 30 days**; move it to a paid plan (from about $7/month) before stores depend on it. The free web service sleeps after 15 idle minutes, so the first message after a quiet spell takes up to a minute; a paid instance (from about $7/month) stays awake, which matters for a WhatsApp bot.
 
+## WhatsApp catalog (products with photos)
+
+Customers tap **View catalog**, browse products with photos, add them with + / − and send the cart; the bot turns it into an order. Needs the Meta route (not the Twilio sandbox).
+
+1. Store Desk > Products > Edit: add a photo to each product (resized on the device, stored in Postgres, served at `/img/<store>/<code>.jpg`). Only products with photos go to the catalog.
+2. Store Desk > Products > **Set up catalog** shows the store's private feed link (`/feed/<store>/<key>.csv`).
+3. Meta Commerce Manager: create a catalog, add a data feed from that link (hourly).
+4. Paste the catalog ID in the same dialog; connect the catalog to the number in WhatsApp Manager > Catalog.
+
+The bot then sends a "View catalog" message on greeting and "Add more", and shows "Which milk?" as product cards when the options have photos. Stock, price and photo changes are also pushed to the catalog right away when the token has `catalog_management`; otherwise the hourly feed brings them. Test the bot previews all of this before the catalog is connected.
+
 ## Quick demo on WhatsApp: Twilio Sandbox
 
 No Meta app or documents needed. One sandbox number serves one store at a time.

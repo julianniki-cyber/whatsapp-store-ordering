@@ -115,7 +115,8 @@
       const p = {
         id: String(x.code), name: String(x.name || ''), brand: String(x.brand || ''), sv, su,
         label: String(x.label || sizeLabel(sv, su)), price: Number(x.price) || 0, cat: String(x.category || 'Other'),
-        al: String(x.aliases || ''), stock: x.inStock !== false
+        al: String(x.aliases || ''), stock: x.inStock !== false,
+        img: Number(x.imageVer) || 0 // photo version; 0 = no photo (can't be shown in the WhatsApp catalog)
       };
       p.toks = [...new Set((p.al + ' ' + p.name + ' ' + p.brand).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((t) => t.length > 1))];
       return p;

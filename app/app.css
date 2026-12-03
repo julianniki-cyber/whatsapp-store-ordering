@@ -103,3 +103,20 @@ dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;mar
 #facts{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:12px;font:15px/1.6 Inter,system-ui,sans-serif;resize:vertical}
 .factbar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px}
 .infoside ul{padding-left:18px;color:var(--mut)}.infoside li{margin:6px 0}
+
+/* product photos and the WhatsApp catalog */
+.thumb{width:44px;height:44px;border-radius:10px;object-fit:cover;background:var(--wall);display:block}
+.nothumb{width:44px;height:44px;border-radius:10px;background:var(--wall);display:grid;place-items:center;color:var(--mut);font-weight:700}
+.photo{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.pv{width:110px;height:110px;border-radius:14px;background:var(--wall);display:grid;place-items:center;overflow:hidden;flex:none;color:var(--mut);font-size:13px}
+.pv img{width:100%;height:100%;object-fit:cover}
+.pacts{display:flex;flex-direction:column;gap:8px;align-items:flex-start;flex:1 1 200px}.pacts small{color:var(--mut);font-weight:400}
+.catbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 12px;padding:10px 14px;border-radius:12px;background:var(--soft);color:var(--g2);font-size:14px;margin:0 0 10px}
+.steps{padding-left:20px;display:flex;flex-direction:column;gap:10px}.steps a{color:var(--g2)}
+.feedrow{display:flex;gap:8px;margin-top:6px}.feedrow input{flex:1;min-width:0;height:40px;border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:0 10px;font-size:14px}
+.cards{display:flex;flex-direction:column;gap:6px;margin-top:3px}
+.viewcat,.sendcart{min-height:44px;border:0;border-radius:10px;background:var(--in);color:light-dark(#0a7cff,#53bdeb);font-weight:600;font-size:15px;box-shadow:0 1px 1px rgba(0,0,0,.12)}
+.sendcart{background:var(--g);color:#fff}.sendcart:disabled{opacity:.5}
+.clist{display:flex;flex-direction:column;gap:4px;max-height:420px;overflow-y:auto;background:var(--in);border-radius:10px;padding:6px}
+.pcard{display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:8px;align-items:center;padding:4px}
+.pcard img,.pcard .nothumb{width:48px;height:48px;border-radius:8px;object-fit:cover}

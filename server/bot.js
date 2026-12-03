@@ -10,7 +10,11 @@
   converse(ctx, msg, s, c)
     ctx: { cat, storeName, send(payload), parseText(text), placeOrder(order),
            understand(text, { history, cart }) -> Claude's reading of the message (optional),
-           flagQuestion(text, answer) -> saves a question the store must answer (optional) }
+           flagQuestion(text, answer) -> saves a question the store must answer (optional),
+           catalogId -> the store's WhatsApp catalog, when connected (optional),
+           imageUrl(product) -> the product photo's address, for previews (optional) }
+    Catalog messages carry _alt (a plain list or text, for channels without catalogs, like the
+    Twilio sandbox) and _cards (product details, for the Store Desk test chat).
     s:   the chat state { cart, step, said, mode, lastAt, lang, history }   (changed in place)
     Replies are written in English; the server translates them into s.lang before sending.
     Replies Claude wrote in the customer's language are marked _native and left as they are.
@@ -43,7 +47,7 @@ async function converse(ctx, msg, s, c) {
       action: { buttons: btns.slice(0, 3).map((b) => ({ type: 'reply', reply: { id: b.id, title: cut(b.title, 20) } })) }
     }
   }); };
-  const list = (body, button, title, rows) => { remember('bot', body); return send({
+  const listPayload = (body, button, title, rows) => ({
     messaging_product: 'whatsapp', to, type: 'interactive',
     interactive: {
       type: 'list',
@@ -53,7 +57,39 @@ async function converse(ctx, msg, s, c) {
         sections: [{ title: cut(title, 24), rows: rows.slice(0, 10).map((r) => ({ id: r.id, title: cut(r.title, 24), ...(r.description ? { description: cut(r.description, 72) } : {}) })) }]
       }
     }
-  }); };
+  });
+  const list = (body, button, title, rows) => { remember('bot', body); return send(listPayload(body, button, title, rows)); };
+
+  /* ---------- WhatsApp catalog (products with photos, once the store's catalog is connected) ---------- */
+  const inCatalog = (p) => Boolean(ctx.catalogId) && p.img > 0;
+  const card = (p) => ({ id: p.id, name: p.name, label: p.label, price: p.price, stock: p.stock, image: ctx.imageUrl ? ctx.imageUrl(p) : '' });
+  // "View catalog" button: the customer browses, adds items with + / -, and sends the cart.
+  function catalogMsg(body, altBody) {
+    const shown = cat.P.filter((p) => p.stock && inCatalog(p));
+    if (!shown.length) return altBody ? text(altBody) : null;
+    remember('bot', body);
+    return send({
+      messaging_product: 'whatsapp', to, type: 'interactive',
+      interactive: { type: 'catalog_message', body: { text: cut(body, 1024) }, action: { name: 'catalog_message', parameters: { thumbnail_product_retailer_id: shown[0].id } } },
+      _alt: { messaging_product: 'whatsapp', to, type: 'text', text: { body: cut(altBody || body, 1024) } },
+      _cards: shown.slice(0, 80).map(card)
+    });
+  }
+  // A few products as cards with photos (for "Which milk?").
+  function productList(header, body, sectionTitle, products, alt) {
+    remember('bot', header);
+    return send({
+      messaging_product: 'whatsapp', to, type: 'interactive',
+      interactive: {
+        type: 'product_list',
+        header: { type: 'text', text: cut(header, 60) },
+        body: { text: cut(body, 1024) },
+        action: { catalog_id: ctx.catalogId, sections: [{ title: cut(sectionTitle, 24), product_items: products.slice(0, 30).map((p) => ({ product_retailer_id: p.id })) }] }
+      },
+      _alt: alt,
+      _cards: products.slice(0, 30).map(card)
+    });
+  }
 
   /* ---------- cart ---------- */
   // Products can be deleted or repriced while a cart is open: keep only known ones.
@@ -86,8 +122,13 @@ async function converse(ctx, msg, s, c) {
   async function apply(r, quiet) {
     r.add.forEach((a) => addCart(a.p.id, a.qty));
     for (const a of r.ask) {
-      await list(`Which *${a.said}* would you like?`, 'Choose', cut(a.said, 24),
-        a.options.map((o) => ({ id: `pick:${o.p.id}:${o.qty}`, title: o.p.name, description: `${o.qty} × ${o.p.label} · ${inr(o.p.price * o.qty)}` })));
+      const rows = a.options.map((o) => ({ id: `pick:${o.p.id}:${o.qty}`, title: o.p.name, description: `${o.qty} × ${o.p.label} · ${inr(o.p.price * o.qty)}` }));
+      if (a.options.every((o) => inCatalog(o.p))) {
+        await productList(`Which ${a.said} would you like?`, 'Tap a product, add it to your cart, then tap Send.', a.said,
+          a.options.map((o) => o.p), listPayload(`Which *${a.said}* would you like?`, 'Choose', cut(a.said, 24), rows));
+      } else {
+        await list(`Which *${a.said}* would you like?`, 'Choose', cut(a.said, 24), rows);
+      }
     }
     for (const o of r.oos) {
       if (o.sub) {
@@ -160,6 +201,8 @@ async function converse(ctx, msg, s, c) {
       s.lang = u.language;
       let acted = false;
       if (u.answer) { await text(u.answer, true); acted = true; }
+      // First message of a conversation: offer the catalog too.
+      if (u.answer && !hasItems(u.order) && s.history.filter((h) => h.role === 'user').length <= 1) await catalogMsg('Browse our products, add what you need and tap Send. Or just type your list here.');
       if (u.handoff && ctx.flagQuestion) await ctx.flagQuestion(body, u.answer);
       if (u.remove.length) {
         const before = s.cart.length;
@@ -179,7 +222,8 @@ async function converse(ctx, msg, s, c) {
 
     // Without Claude: the built-in matcher (English and Hindi words in English letters).
     if (/^(hi+|hello|hey|namaste|namaskar|vanakkam)\b/.test(t) && t.length < 25) {
-      return text(`Namaste${c.name ? ' ' + c.name.split(' ')[0] : ''}! I'm the ordering assistant for *${storeName}*.\n\nType your list the way you'd say it at the counter, in English or Hindi words. For example: "2 kg sugar, 5kg aata, 1 dozen eggs".`);
+      await text(`Namaste${c.name ? ' ' + c.name.split(' ')[0] : ''}! I'm the ordering assistant for *${storeName}*.\n\nType your list the way you'd say it at the counter, in English or Hindi words. For example: "2 kg sugar, 5kg aata, 1 dozen eggs".`);
+      return catalogMsg('Or browse our products, add what you need and tap Send.');
     }
     if (/(same as last|last time|usual|repeat|wahi)/.test(t)) return repeatLast();
     const m = t.match(/^(remove|delete|hatao|hata do)\s+(.+)/);
@@ -200,7 +244,7 @@ async function converse(ctx, msg, s, c) {
     remember('user', `[tapped ${title || id}]`);
     const [kind, a, b] = String(id).split(':');
     if (kind === 'checkout') return checkout();
-    if (kind === 'more') return text('Type more items, for example "1 kg tomato, bread".');
+    if (kind === 'more') return catalogMsg('Browse our products and add more, then tap Send. Or type more items here.', 'Type more items, for example "1 kg tomato, bread".');
     if (kind === 'nosub') return text('Okay, no problem.');
     if (kind === 'pick' || kind === 'sub') {
       if (!has(byId, a) || !byId[a].stock) return text('Sorry, that item is no longer available.');

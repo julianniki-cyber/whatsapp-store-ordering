@@ -73,8 +73,9 @@
 
  <section id="tProducts" hidden>
   <div class="ptools"><input id="psearch" placeholder="Search products" aria-label="Search products"><button class="pri" id="addProd">Add product</button><label class="filebtn">Import CSV<input type="file" id="csvIn" accept=".csv,text/csv"></label><a id="csvTpl" class="ghostlink" download="products-template.csv">CSV template</a></div>
+  <div class="catbar" id="catBar" hidden></div>
   <p class="muted small" id="pcount"></p>
-  <div class="scroll"><table class="stack"><thead><tr><th>Product</th><th>Size</th><th>Category</th><th>Customers also say</th><th class="num">Price</th><th>Stock</th><th></th></tr></thead><tbody id="ptbody"></tbody></table></div>
+  <div class="scroll"><table class="stack"><thead><tr><th class="ptd">Photo</th><th>Product</th><th>Size</th><th>Category</th><th>Customers also say</th><th class="num">Price</th><th>Stock</th><th></th></tr></thead><tbody id="ptbody"></tbody></table></div>
   <div class="empty" id="pEmpty" hidden><p><b>No products yet.</b> Add them one by one, import a CSV file, or start from a sample grocery list and edit it.</p><button id="addSample">Add sample grocery products</button></div>
  </section>
 
