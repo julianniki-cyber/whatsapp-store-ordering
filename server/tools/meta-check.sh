@@ -38,9 +38,29 @@ fi
 if [ -z "$WABAS" ]; then
   echo "   Couldn't find the WhatsApp Business Account automatically."
   echo "   Find its ID in business.facebook.com/settings > Accounts > WhatsApp accounts (the ID under the name),"
-  read -r -p "   then paste it here and press Enter: " WABAS
-  WABAS=$(echo "$WABAS" | tr -cd '0-9')
-  if [ -z "$WABAS" ]; then echo "   No ID entered."; exit 1; fi
+  echo "   (The waba_id or business_id number from the WhatsApp Manager address bar both work.)"
+  read -r -p "   Paste it here and press Enter: " IN
+  IN=$(echo "$IN" | tr -cd '0-9')
+  if [ -z "$IN" ]; then echo "   No ID entered."; exit 1; fi
+  # Is it a WhatsApp Business Account? If not, treat it as a business portfolio and list its accounts.
+  KIND=$(curl -s -m 20 -H "Authorization: Bearer $T" "$G/$IN?fields=id,name,message_template_namespace" | json "print('waba' if 'message_template_namespace' in d else ('error: '+d['error'].get('message','')) if 'error' in d else 'other')")
+  if [ "$KIND" = "waba" ]; then
+    WABAS=$IN
+  else
+    for E in owned_whatsapp_business_accounts client_whatsapp_business_accounts; do
+      R=$(curl -s -m 20 -H "Authorization: Bearer $T" "$G/$IN/$E?fields=id,name")
+      WABAS="$WABAS $(echo "$R" | json "print(' '.join(w['id'] for w in d.get('data',[])))")"
+      ERR=$(echo "$R" | json "print(d.get('error',{}).get('message',''))")
+    done
+    WABAS=$(echo $WABAS)
+    if [ -z "$WABAS" ]; then
+      echo "   $IN is not a WhatsApp Business Account, and no WhatsApp accounts could be listed from it."
+      [ -n "$ERR" ] && echo "   Meta said: $ERR"
+      echo "   Open WhatsApp Manager and copy the number after waba_id= in the address bar, then run this again."
+      exit 1
+    fi
+    echo "   Found WhatsApp Business Account(s) in that portfolio: $WABAS"
+  fi
 fi
 
 for W in $WABAS; do
