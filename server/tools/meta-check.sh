@@ -1,0 +1,49 @@
+#!/bin/bash
+# Checks the Meta WhatsApp connection for the ordering bot, and subscribes each
+# WhatsApp Business Account the token can manage to the app, so real customer
+# messages reach the webhook (not only Meta's "Test" button).
+#
+# Run in Terminal:  bash meta-check.sh
+# It asks for the access token without showing it. Nothing is saved.
+
+V=v21.0
+G="https://graph.facebook.com/$V"
+read -r -s -p "Paste your WhatsApp access token (it stays hidden) and press Enter: " T
+echo
+if [ -z "$T" ]; then echo "No token entered."; exit 1; fi
+
+json() { python3 -c "import sys,json; d=json.load(sys.stdin); $1" 2>/dev/null; }
+
+echo
+echo "1) Checking the token..."
+DBG=$(curl -s -m 20 "$G/debug_token?input_token=$T&access_token=$T")
+VALID=$(echo "$DBG" | json "print(d.get('data',{}).get('is_valid'))")
+if [ "$VALID" != "True" ]; then
+  echo "   The token is not valid: $(echo "$DBG" | json "print(d.get('data',{}).get('error',{}).get('message') or d.get('error',{}).get('message'))")"
+  echo "   Generate a new one in Meta (Step 1. Try it out > Generate access token) and run this again."
+  exit 1
+fi
+echo "   Token is valid. Expires: $(echo "$DBG" | json "import datetime; e=d['data'].get('expires_at',0); print('never' if not e else datetime.datetime.fromtimestamp(e))")"
+
+WABAS=$(echo "$DBG" | json "print(' '.join(sorted({i for s in d['data'].get('granular_scopes',[]) if s.get('scope') in ('whatsapp_business_management','whatsapp_business_messaging') for i in s.get('target_ids',[])})))")
+if [ -z "$WABAS" ]; then
+  echo "   This token can't see any WhatsApp Business Account. Generate the token from the WhatsApp 'Try it out' page."
+  exit 1
+fi
+
+for W in $WABAS; do
+  echo
+  echo "2) WhatsApp Business Account $W"
+  echo "   Phone numbers on this account:"
+  curl -s -m 20 -H "Authorization: Bearer $T" "$G/$W/phone_numbers?fields=id,display_phone_number,verified_name" | json "
+for p in d.get('data',[]): print('     -', p.get('display_phone_number'), ' phone number ID:', p.get('id'), ' name:', p.get('verified_name'))
+if 'error' in d: print('     (could not list:', d['error'].get('message'), ')')"
+  echo "   Apps subscribed before: $(curl -s -m 20 -H "Authorization: Bearer $T" "$G/$W/subscribed_apps" | json "print(', '.join(a.get('whatsapp_business_api_data',{}).get('name','?') for a in d.get('data',[])) or 'none')")"
+  echo "   Subscribing this account to the app..."
+  RES=$(curl -s -m 20 -X POST "$G/$W/subscribed_apps" -H "Authorization: Bearer $T")
+  if echo "$RES" | grep -q '"success":true'; then echo "   Done: real messages will now reach the webhook."
+  else echo "   Did not work: $(echo "$RES" | json "print(d.get('error',{}).get('message'))")"; fi
+  echo "   Apps subscribed now: $(curl -s -m 20 -H "Authorization: Bearer $T" "$G/$W/subscribed_apps" | json "print(', '.join(a.get('whatsapp_business_api_data',{}).get('name','?') for a in d.get('data',[])) or 'none')")"
+done
+echo
+echo "Next: send 'hi' from your phone (a number on the Recipient list) to the test number."
