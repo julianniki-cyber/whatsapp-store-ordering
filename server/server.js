@@ -245,7 +245,9 @@ async function handleMessage(store, msg, profileName, deliver, test) {
     else await q('INSERT INTO customers (store_id, phone, name, address, last_order, chat, last_msg_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', vals);
   }
   await localize(s.lang, outbox);
-  for (const p of outbox) await deliver(clean(p));
+  for (const p of outbox) {
+    try { await deliver(clean(p)); } catch (err) { log(`sending to ${mask(msg.from)} failed: ${err.message}`); break; }
+  }
 }
 
 // One message at a time per customer, so replies stay in order.
@@ -356,9 +358,17 @@ async function route(req, res, url) {
   }
   if (at('webhook') && M === 'POST') {
     const raw = await readRaw(req, 1e6);
-    if (!signatureOk(req, raw)) return reply(res, 401, { error: 'Bad signature' });
+    if (!signatureOk(req, raw)) {
+      log('webhook call rejected: bad signature' + (req.headers['x-hub-signature-256'] ? ' (check WA_APP_SECRET matches Meta > App settings > Basic > App secret)' : ' (no signature header)'));
+      return reply(res, 401, { error: 'Bad signature' });
+    }
     reply(res, 200, { ok: true }); // answer Meta at once; replies go out afterwards
     let parsed; try { parsed = JSON.parse(raw.toString('utf8')); } catch (e) { return; }
+    // One line per call, so the setup can be checked in the logs.
+    (parsed.entry || []).forEach((en) => (en.changes || []).forEach((ch) => {
+      const v = ch.value || {};
+      log(`webhook: field=${ch.field} phone_number_id=${(v.metadata && v.metadata.phone_number_id) || '-'} messages=${(v.messages || []).length} statuses=${(v.statuses || []).length}`);
+    }));
     return onWebhook(parsed).catch((err) => console.error('webhook failed:', err.message));
   }
 
