@@ -166,6 +166,41 @@ function syncCatalog(store, rows, base, removedCodes) {
     }).catch((err) => log(`catalog update for ${store.name} failed: ${err.message}`));
   }
 }
+/* ---------- Design tab: SVG images made by Claude ---------- */
+const QRCode = require('qrcode');
+const DESIGN_SIZES = { square: [1080, 1080], story: [1080, 1920], poster: [1240, 1754], banner: [1600, 900] };
+// Keeps only safe SVG: no scripts, event handlers, foreign content or outside links.
+function cleanSvg(svg) {
+  let t = String(svg || '').trim().replace(/^<\?xml[^>]*>\s*/i, '').replace(/<!DOCTYPE[\s\S]*?>/gi, '').replace(/<!ENTITY[\s\S]*?>/gi, '');
+  if (!/^<svg[\s>]/i.test(t) || !/<\/svg>\s*$/i.test(t) || t.length > 400000) return '';
+  t = t.replace(/<(script|foreignObject|iframe|object|embed|audio|video)[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(script|foreignObject|iframe|object|embed|audio|video)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s(xlink:href|href)\s*=\s*("([^"]*)"|'([^']*)')/gi, (m, attr, q, a, b) => {
+      const v = (a !== undefined ? a : b).trim();
+      return /^(#|product:|qr:whatsapp$|data:image\/(png|jpeg|webp|svg\+xml);base64,)/i.test(v) ? ` href="${v}"` : '';
+    })
+    .replace(/@import[^;]*;?/gi, '')
+    .replace(/url\(\s*(['"]?)(?!#)[^)]*\1\s*\)/gi, 'none');
+  return t;
+}
+// Swaps "product:CODE" and "qr:whatsapp" for the real photo and QR code, so the image stands alone.
+async function inlineAssets(svg, store) {
+  const codes = [...new Set([...svg.matchAll(/href="product:([^"]+)"/g)].map((m) => m[1]))].slice(0, 12);
+  const photos = {};
+  for (const code of codes) {
+    const r = await q('SELECT i.content_type, i.data FROM product_images i JOIN products p ON p.id = i.product_id WHERE p.store_id = $1 AND p.code = $2', [store.id, code]);
+    if (r.rows[0]) photos[code] = `data:${r.rows[0].content_type};base64,${r.rows[0].data}`;
+  }
+  let out = svg.replace(/href="product:([^"]+)"/g, (m, code) => (photos[code] ? `href="${photos[code]}"` : 'href=""'));
+  if (out.includes('href="qr:whatsapp"')) {
+    const wa = String(store.display_phone || '').replace(/\D/g, '');
+    const qr = wa ? await QRCode.toString(`https://wa.me/${wa.length === 10 ? '91' + wa : wa}`, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }) : '';
+    out = out.replace(/href="qr:whatsapp"/g, qr ? `href="data:image/svg+xml;base64,${Buffer.from(qr).toString('base64')}"` : 'href=""');
+  }
+  return out;
+}
+
 const csvCell = (v) => { const t = String(v == null ? '' : v).replace(/[\r\n]+/g, ' '); return /[",]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
 const escHtml = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Checks an uploaded photo (data URL). Returns { type, data } or throws.
@@ -878,6 +913,28 @@ async function route(req, res, url) {
         }
       }
       return reply(res, 200, { order: orderOut(updated), message, sent, error });
+    }
+
+    // Design tab: Claude draws an offer post, banner or poster as SVG from the owner's request.
+    if (at('api', 'design') && M === 'POST') {
+      if (!AI_READY) throw new HttpError(503, 'The design tool needs the AI (ANTHROPIC_API_KEY) on the server.');
+      const b = await body(req, 500000);
+      const request = str(b.prompt, 1500);
+      if (!request) throw new HttpError(400, 'Describe what you want to make first.');
+      if (limited('design:' + user.id, 30, 3600e3)) throw new HttpError(429, 'That is a lot of designs for one hour. Try again a little later.');
+      const [width, height] = DESIGN_SIZES[b.format] || DESIGN_SIZES.square;
+      const prods = b.useProducts === false ? [] : (await q('SELECT code, name, label, category FROM products WHERE store_id = $1 AND image_ver > 0 ORDER BY name LIMIT 80', [sid])).rows;
+      const previous = b.previous ? cleanSvg(b.previous) : '';
+      let out;
+      try {
+        out = await ai.design({ storeName: store.name, phone: store.display_phone, request, width, height, products: prods, wantQr: Boolean(b.qr) && /\d{6,}/.test(String(store.display_phone).replace(/\D/g, '')), previousSvg: previous || null });
+      } catch (err) {
+        throw new HttpError(502, 'The design could not be made: ' + ai.describeError(err));
+      }
+      const svg = cleanSvg(out.svg);
+      if (!svg) throw new HttpError(502, 'The design came back incomplete. Please try again.');
+      log(`store ${sid}: design made (${b.format || 'square'}, ${Math.round(svg.length / 1024)} KB)`);
+      return reply(res, 200, { svg, image: await inlineAssets(svg, store), caption: out.caption, width, height });
     }
 
     // Try the store's bot without WhatsApp. Replies come back instead of being sent.

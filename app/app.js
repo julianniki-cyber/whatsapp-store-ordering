@@ -24,7 +24,7 @@ async function api(path, opts = {}) {
   if (token) headers.Authorization = 'Bearer ' + token;
   if (me && me.role === 'super' && viewStoreId && path.startsWith('/api/')) headers['X-Store-Id'] = String(viewStoreId);
   const c = new AbortController();
-  const timer = setTimeout(() => c.abort(), 70000);
+  const timer = setTimeout(() => c.abort(), opts.timeout || 70000);
   let r;
   try {
     r = await fetch(CFG.serverUrl + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, body: opts.body ? JSON.stringify(opts.body) : undefined, signal: c.signal });
@@ -208,7 +208,7 @@ async function openStore() {
 function showTab(t) {
   tab = t;
   document.querySelectorAll('#vStore .tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
-  $('tOrders').hidden = t !== 'orders'; $('tQuestions').hidden = t !== 'questions'; $('tProducts').hidden = t !== 'products'; $('tInfo').hidden = t !== 'info'; $('tTest').hidden = t !== 'test'; $('tSettings').hidden = t !== 'settings';
+  $('tOrders').hidden = t !== 'orders'; $('tQuestions').hidden = t !== 'questions'; $('tProducts').hidden = t !== 'products'; $('tInfo').hidden = t !== 'info'; $('tTest').hidden = t !== 'test'; $('tDesign').hidden = t !== 'design'; $('tSettings').hidden = t !== 'settings';
   stopPoll();
   // Orders and the questions count refresh every 15 seconds on every tab.
   if (t === 'orders') loadOrders(true);
@@ -218,6 +218,7 @@ function showTab(t) {
   if (t === 'products') loadProducts();
   if (t === 'test') openChat();
   if (t === 'settings') renderSettings();
+  if (t === 'design') openDesign();
   if (t === 'questions') renderQuestions();
 }
 document.querySelector('#vStore .tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
@@ -629,6 +630,101 @@ async function openChat() {
     bubble('in', `<div class="tx">${products.length ? 'Send a shopping list the way a customer would, for example one of the suggestions.' : 'Add some products first (Products tab), then send a shopping list here.'}</div>`);
   }
 }
+
+/* ---------- design tab: images made by Claude from a description ---------- */
+const IDEAS = ['Diwali offer: 10% off on all dry fruits till Sunday', 'We now deliver to HSR Layout. Order on WhatsApp!', 'Fresh vegetables every morning from 7 am', 'हमारी दुकान अब रविवार को भी खुली है', 'Free home delivery on orders above ₹500'];
+let design = null;
+const designs = [];
+const SIZES = { square: [1080, 1080], story: [1080, 1920], poster: [1240, 1754], banner: [1600, 900] };
+const svgUrl = (svg) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+function openDesign() {
+  const phone = storeInfo.store.displayPhone;
+  $('desQr').disabled = !phone;
+  if (!phone) $('desQr').checked = false;
+  $('desQrL').textContent = phone ? `Add a QR code to order on WhatsApp (${phone})` : 'QR code: ask your administrator to add the store\'s phone number';
+  $('desIdeas').innerHTML = IDEAS.map((t) => `<button type="button">${esc(t)}</button>`).join('');
+  if (!storeInfo.ai) $('desErr').textContent = 'The design tool needs the AI to be switched on in the server.';
+}
+$('desIdeas').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { $('desPrompt').value = b.textContent; $('desPrompt').focus(); } });
+async function makeDesign(prompt, previous) {
+  const btns = [$('desGo'), ...$('desTools').querySelectorAll('button')];
+  btns.forEach((b) => { b.disabled = true; });
+  $('desErr').className = 'err'; $('desErr').textContent = '';
+  const started = Date.now();
+  const label = $('desGo').textContent;
+  const tick = setInterval(() => { $('desGo').textContent = `Designing… ${Math.round((Date.now() - started) / 1000)} s`; }, 1000);
+  $('desPrev').classList.add('busy');
+  try {
+    const format = previous ? design.format : $('desSize').value;
+    const r = await api('/api/design', { body: { prompt, format, qr: $('desQr').checked, useProducts: $('desProd').checked, previous }, timeout: 180000 });
+    design = Object.assign(r, { prompt: previous ? design.prompt + ' · ' + prompt : prompt, format });
+    designs.unshift(design);
+    if (designs.length > 8) designs.pop();
+    renderDesign();
+  } catch (err) { $('desErr').textContent = err.message; }
+  clearInterval(tick);
+  $('desGo').textContent = label;
+  $('desPrev').classList.remove('busy');
+  btns.forEach((b) => { b.disabled = false; });
+}
+function renderDesign() {
+  if (!design) return;
+  $('desPrev').innerHTML = `<img src="${svgUrl(design.image)}" alt="Design: ${esc(design.prompt)}" style="aspect-ratio:${design.width}/${design.height}">`;
+  $('desTools').hidden = false;
+  $('desCap').textContent = design.caption || '';
+  $('desHist').innerHTML = designs.length > 1 ? '<p class="muted small">Earlier versions (this visit)</p>' + designs.map((d, i) => `<button type="button" data-h="${i}" class="${d === design ? 'on' : ''}" title="${esc(d.prompt)}"><img src="${svgUrl(d.image)}" alt=""></button>`).join('') : '';
+}
+$('desHist').addEventListener('click', (e) => { const b = e.target.closest('[data-h]'); if (b) { design = designs[Number(b.dataset.h)]; renderDesign(); } });
+$('desF').addEventListener('submit', (e) => { e.preventDefault(); const p = $('desPrompt').value.trim(); if (!p) { $('desErr').textContent = 'Describe what you want to make first.'; return; } makeDesign(p); });
+$('desEditF').addEventListener('submit', (e) => { e.preventDefault(); const t = $('desEdit').value.trim(); if (!t || !design) return; $('desEdit').value = ''; makeDesign(t, design.svg); });
+$('desAgain').addEventListener('click', () => { if (design) makeDesign(design.prompt.split(' · ')[0] + ' (make a different layout and colours from before)'); });
+// Draws the design onto a canvas: the full image as PNG, or a square crop for product photos.
+function drawDesign(d, square) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      if (square) {
+        const s = Math.min(d.width, d.height), k = 1000 / s;
+        c.width = c.height = 1000;
+        c.getContext('2d').drawImage(img, (d.width - s) / 2, (d.height - s) / 2, s, s, 0, 0, s * k, s * k);
+        resolve(c.toDataURL('image/jpeg', 0.88));
+      } else {
+        c.width = d.width; c.height = d.height;
+        c.getContext('2d').drawImage(img, 0, 0, d.width, d.height);
+        resolve(c.toDataURL('image/png'));
+      }
+    };
+    img.onerror = () => reject(new Error('The design could not be turned into an image.'));
+    img.src = svgUrl(d.image);
+  });
+}
+$('desDl').addEventListener('click', async () => {
+  try {
+    const url = await drawDesign(design, false);
+    const a = document.createElement('a');
+    a.href = url; a.download = (storeInfo.store.name + ' ' + design.prompt).replace(/[^\w\u0900-\u0DFF]+/g, '-').slice(0, 60) + '.png';
+    document.body.append(a); a.click(); a.remove();
+  } catch (err) { toast(err.message); }
+});
+$('desUse').addEventListener('click', async () => {
+  if (!products.length) { try { products = (await api('/api/products')).products; } catch (_) { /* ignore */ } }
+  if (!products.length) { toast('Add products first'); return; }
+  dialog('Use as a product photo', `<p>The middle square of this design becomes the photo for:</p>
+    <label>Product<select id="useProd">${products.map((p) => `<option value="${p.id}">${esc(p.name)} ${esc(p.label)}${p.image ? ' (replaces its photo)' : ''}</option>`).join('')}</select></label>
+    <p class="err" id="useErr"></p><div class="dbtns"><button type="button" data-close>Cancel</button><button type="button" class="pri" id="useGo">Use photo</button></div>`, (b) => {
+    b.querySelector('#useGo').addEventListener('click', async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const data = await drawDesign(design, true);
+        const id = b.querySelector('#useProd').value;
+        await api(`/api/products/${id}/image`, { body: { data } });
+        closeDialog(); toast('Photo saved to the product'); products = [];
+      } catch (err) { b.querySelector('#useErr').textContent = err.message; ev.target.disabled = false; }
+    });
+  });
+});
+$('desCapCopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('desCap').textContent); toast('Message copied'); } catch (_) { toast('Select the text to copy it'); } });
 
 /* ---------- settings ---------- */
 function renderSettings() {

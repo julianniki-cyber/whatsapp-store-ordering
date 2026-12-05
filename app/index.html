@@ -38,7 +38,7 @@
 <!-- One store's dashboard (store owner, or super admin looking at a store) -->
 <main id="vStore" class="wrap2" hidden>
  <div class="head"><div><h1 id="storeName"></h1><p class="muted" id="storeLine"></p></div>
-  <div class="tabs" role="tablist"><button data-tab="orders" aria-selected="true">Orders</button><button data-tab="questions" aria-selected="false">Questions <span class="badge" id="qBadge" hidden></span></button><button data-tab="products" aria-selected="false">Products</button><button data-tab="info" aria-selected="false">Store info</button><button data-tab="test" aria-selected="false">Test the bot</button><button data-tab="settings" aria-selected="false">Settings</button></div></div>
+  <div class="tabs" role="tablist"><button data-tab="orders" aria-selected="true">Orders</button><button data-tab="questions" aria-selected="false">Questions <span class="badge" id="qBadge" hidden></span></button><button data-tab="products" aria-selected="false">Products</button><button data-tab="info" aria-selected="false">Store info</button><button data-tab="test" aria-selected="false">Test the bot</button><button data-tab="design" aria-selected="false">Design</button><button data-tab="settings" aria-selected="false">Settings</button></div></div>
 
  <section id="tOrders">
   <div class="stats" id="stats"></div>
@@ -91,6 +91,32 @@
     <p>This chat runs the same bot your customers reach on WhatsApp, with your products and stock. Orders placed here are marked <b>Test</b> on the Orders tab and no message is sent.</p>
     <div class="tries" id="tTries"></div>
     <button id="tReset">Start a new chat</button>
+   </div>
+  </div>
+ </section>
+
+ <section id="tDesign" hidden>
+  <div class="designgrid">
+   <form class="card" id="desF">
+    <h2>Design an image</h2>
+    <p class="muted small" style="margin:-6px 0 4px">Offer posts, WhatsApp status images, banners and counter posters, made from your description.</p>
+    <label>What should it show?<textarea id="desPrompt" rows="4" maxlength="1500" placeholder="Diwali offer: 10% off on all dry fruits till Sunday. Festive gold and red."></textarea></label>
+    <div class="tries" id="desIdeas"></div>
+    <label>Size<select id="desSize"><option value="square">Square post (WhatsApp, Instagram)</option><option value="story">WhatsApp status / story</option><option value="poster">A4 poster for the counter</option><option value="banner">Wide banner</option></select></label>
+    <label class="check"><input type="checkbox" id="desQr"> <span id="desQrL">Add a QR code to order on WhatsApp</span></label>
+    <label class="check"><input type="checkbox" id="desProd" checked> Use my product photos where they fit</label>
+    <button class="pri" id="desGo">Create design</button>
+    <p class="muted small">Takes about 20 to 60 seconds. Check prices and dates before you share it.</p>
+    <p class="err" id="desErr" role="status"></p>
+   </form>
+   <div class="desout">
+    <div class="desprev" id="desPrev"><p class="muted">Your design appears here.</p></div>
+    <div id="desTools" hidden>
+     <form class="desedit" id="desEditF"><input id="desEdit" maxlength="500" placeholder="Change something: bigger headline, green colours, add 'Free delivery'" aria-label="Change the design"><button class="pri">Apply</button></form>
+     <div class="desbtns"><button type="button" id="desDl">Download PNG</button><button type="button" id="desUse">Use as product photo</button><button type="button" id="desAgain">Another version</button></div>
+     <div class="descap"><b>Message to send with it</b><p id="desCap"></p><button type="button" class="rowbtn" id="desCapCopy">Copy text</button></div>
+    </div>
+    <div class="deshist" id="desHist"></div>
    </div>
   </div>
  </section>

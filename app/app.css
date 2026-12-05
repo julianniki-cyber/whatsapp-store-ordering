@@ -120,3 +120,20 @@ dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;mar
 .clist{display:flex;flex-direction:column;gap:4px;max-height:420px;overflow-y:auto;background:var(--in);border-radius:10px;padding:6px}
 .pcard{display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:8px;align-items:center;padding:4px}
 .pcard img,.pcard .nothumb{width:48px;height:48px;border-radius:8px;object-fit:cover}
+
+/* design tab */
+.designgrid{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);gap:24px;margin-top:18px;align-items:start}
+@media(max-width:860px){.designgrid{grid-template-columns:minmax(0,1fr)}}
+#desF{display:flex;flex-direction:column;gap:12px}#desF h2{font:700 22px/1.2 'Inter Tight',Inter,sans-serif;margin:0}
+#desF .tries{margin-top:0}
+.desprev{background:var(--panel);border:1px solid var(--line);border-radius:16px;min-height:320px;display:grid;place-items:center;padding:16px;position:relative}
+.desprev img{display:block;max-width:100%;max-height:70vh;height:auto;border-radius:6px;box-shadow:0 6px 24px -10px rgba(0,0,0,.35)}
+.desprev.busy::after{content:'';position:absolute;inset:0;border-radius:16px;background:color-mix(in srgb,var(--panel) 65%,transparent)}
+.desedit{display:flex;gap:8px;margin-top:12px}.desedit input{flex:1;min-width:0;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px;font-size:16px}
+.desedit button{min-height:44px;border-radius:10px;padding:0 16px;font-weight:600;border:1px solid var(--g)}
+.desbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.desbtns button{min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:0 14px;font-weight:600}
+.desbtns button:disabled,.desedit button:disabled{opacity:.5}
+.descap{margin-top:12px;background:var(--soft);border-radius:12px;padding:12px 14px}.descap p{margin:6px 0 8px;white-space:pre-wrap}
+.deshist{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}.deshist p{width:100%;margin:0}
+.deshist button{padding:0;border:2px solid transparent;border-radius:8px;background:none;width:72px}.deshist button.on{border-color:var(--g)}
+.deshist img{display:block;width:100%;border-radius:6px}

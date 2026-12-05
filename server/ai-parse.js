@@ -72,16 +72,20 @@ async function parse(cat, text) {
   return cat.hydrate(json);
 }
 
-async function jsonCall({ system, user, schema, maxTokens }) {
-  const response = await getClient().beta.messages.create({
+async function jsonCall({ system, user, schema, maxTokens, effort }) {
+  const params = {
     model: MODEL,
     max_tokens: maxTokens || 4000,
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
-    output_config: { effort: 'low', format: { type: 'json_schema', schema } },
+    output_config: { effort: effort || 'low', format: { type: 'json_schema', schema } },
     system,
     messages: [{ role: 'user', content: user }]
-  });
+  };
+  // Long replies (designs) stream, so the request can't time out; short ones are a single call.
+  const response = params.max_tokens > 16000
+    ? await getClient().beta.messages.stream(params).finalMessage()
+    : await getClient().beta.messages.create(params);
   if (response.stop_reason === 'refusal') throw new Error('The AI declined this message');
   if (response.stop_reason === 'max_tokens') throw new Error('The AI reply was cut off');
   const block = response.content.find((b) => b.type === 'text');
@@ -182,6 +186,56 @@ async function translate(language, items) {
   return out.map((t, i) => { t = String(t || '').trim() || items[i].text; return t.length > items[i].max ? t.slice(0, items[i].max - 1) + '…' : t; });
 }
 
+/* ---------- design(): offer posts, banners and posters as SVG ---------- */
+const DESIGN_SCHEMA = {
+  type: 'object',
+  properties: {
+    svg: { type: 'string', description: 'One complete, self-contained SVG document.' },
+    caption: { type: 'string', description: 'A short WhatsApp message to send with the image.' }
+  },
+  required: ['svg', 'caption'],
+  additionalProperties: false
+};
+const DESIGN_INSTRUCTIONS = `You are the graphic designer for a small Indian store. You make images the owner shares on WhatsApp (chats, status, broadcasts), Instagram, or prints for the counter. You draw them as one SVG.
+
+Design:
+- Make it look professionally designed and specific to the request: a clear focal point, strong hierarchy (one big headline, a short supporting line, the key detail such as the price, discount or date), generous margins, and colours that suit the occasion (festive gold and deep red for Diwali, fresh greens for vegetables, clean blues for announcements) unless the owner names colours.
+- Text must be large enough to read on a phone: headline at least 7% of the image height, nothing smaller than 2.5%. At most about 25 words in total.
+- Draw illustrations with SVG shapes and gradients: produce, packets, gift boxes, diyas, rangoli patterns, delivery scooters, shop fronts. Keep them simple, bold and recognisable.
+- Always include the store name. Use the store's WhatsApp number only if it is given.
+- Write in the language and script of the request unless the owner asks for another. Spell prices, dates, percentages and names exactly as given. Never invent offers, prices, dates or claims the owner did not give.
+
+SVG rules (the app checks these):
+- The root <svg> has xmlns="http://www.w3.org/2000/svg", xmlns:xlink="http://www.w3.org/1999/xlink", and the exact width, height and viewBox given.
+- No <script>, no <foreignObject>, no event attributes, no external links, no web fonts or @import. Use font-family="Noto Sans, Noto Sans Devanagari, Noto Sans Tamil, Mukta, Hind, Arial, sans-serif" (add font-weight as needed).
+- To show one of the store's product photos, use <image href="product:CODE" .../> with a CODE from the list given, with preserveAspectRatio="xMidYMid slice" and a clipPath or rounded frame if you like. Use only codes from the list; never other images.
+- For the store's WhatsApp QR code, when asked, use <image href="qr:whatsapp" .../> on a white square at least 18% of the image width, with a short label such as "Scan to order on WhatsApp".
+- Keep the SVG under 60 KB: reuse <defs>, avoid huge path data.
+
+Caption: one to three short lines the owner can send with the image, in the same language, with the key detail and a call to action such as replying with their order.`;
+
+/* design({ storeName, phone, request, width, height, products, wantQr, previousSvg })
+   products: [{ code, name, label, category }] that have photos. Resolves with { svg, caption }. */
+async function design({ storeName, phone, request, width, height, products, wantQr, previousSvg }) {
+  const list = (products || []).slice(0, 80).map((p) => `${p.code}|${p.name} ${p.label}|${p.category}`).join('\n') || '(no product photos yet)';
+  const brief = `Store: ${storeName}${phone ? `\nStore WhatsApp number: ${phone}` : ''}
+Image size: width ${width}, height ${height} (viewBox "0 0 ${width} ${height}")
+WhatsApp QR code: ${wantQr ? 'include it (href="qr:whatsapp")' : 'do not include'}
+Products with photos (code|name size|category):
+${list}`;
+  const user = previousSvg
+    ? `${brief}\n\nHere is the current design:\n${String(previousSvg).slice(0, 60000)}\n\nChange it as the owner asks, keeping everything else: """${String(request).slice(0, 1500)}"""`
+    : `${brief}\n\nThe owner's request: """${String(request).slice(0, 1500)}"""`;
+  const out = await jsonCall({
+    system: [{ type: 'text', text: DESIGN_INSTRUCTIONS, cache_control: { type: 'ephemeral' } }],
+    user,
+    schema: DESIGN_SCHEMA,
+    maxTokens: 32000,
+    effort: 'medium'
+  });
+  return { svg: String(out.svg || ''), caption: String(out.caption || '').trim().slice(0, 1000) };
+}
+
 function describeError(err) {
   if (err instanceof Anthropic.AuthenticationError) return 'The Anthropic API key was rejected. Check ANTHROPIC_API_KEY. Details: ' + err.message;
   if (err instanceof Anthropic.RateLimitError) return 'Too many AI requests right now. Try again in a minute.';
@@ -190,4 +244,4 @@ function describeError(err) {
   return err && err.message ? err.message : String(err);
 }
 
-module.exports = { parse, understand, translate, describeError, MODEL };
+module.exports = { parse, understand, translate, design, describeError, MODEL };

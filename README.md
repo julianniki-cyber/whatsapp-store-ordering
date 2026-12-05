@@ -41,6 +41,7 @@ whatsapp-store-ordering/
 - **Orders**: new WhatsApp orders appear within 15 seconds. Tick items while packing, then mark the order packed, out for delivery / ready for pickup, delivered, or cancel it. Each step messages the customer.
 - **Products**: add, edit, delete, switch in or out of stock, or import a CSV (download the template). "Words customers use" (Hindi names, spellings) helps the bot understand messages.
 - **Test the bot**: a WhatsApp-style chat running the store's real bot with its products, without WhatsApp. Test orders are marked Test.
+- **Design**: describe an image ("Diwali offer: 10% off dry fruits till Sunday") and Claude designs it as a square post, WhatsApp status, A4 counter poster or wide banner, in any language, optionally with the store's product photos and a WhatsApp QR code. Edit it in words, download a PNG, use it as a product photo, and copy the suggested message to send with it.
 - **Settings**: store details and change password.
 
 ## Run it on your computer
