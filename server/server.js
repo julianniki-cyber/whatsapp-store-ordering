@@ -51,6 +51,8 @@ const APP_SECRET = process.env.WA_APP_SECRET || '';
 const ALLOW_ORIGIN = process.env.ALLOW_ORIGIN || '*';
 const DRY_RUN = process.env.DRY_RUN === '1';
 const AI_READY = Boolean(cleanKey);
+// The Design tab (Claude-made images) is off unless DESIGN_ENABLED=1 is set on the server.
+const DESIGN_ON = process.env.DESIGN_ENABLED === '1';
 
 const core = require('../shared/store-core.js');
 const db = require('./db');
@@ -743,7 +745,7 @@ async function route(req, res, url) {
     const sid = store.id;
 
     if (at('api', 'store') && M === 'GET') {
-      return reply(res, 200, { store: storeOut(store), facts: store.facts || '', catalogId: store.catalog_id || '', feedPath: `/feed/${store.id}/${await feedKey(store)}.csv`, whatsappConnected: Boolean(store.wa_phone_id && (WA_TOKEN || isTwilioStore(store)) && !DRY_RUN), ai: AI_READY });
+      return reply(res, 200, { store: storeOut(store), facts: store.facts || '', catalogId: store.catalog_id || '', design: DESIGN_ON && AI_READY, feedPath: `/feed/${store.id}/${await feedKey(store)}.csv`, whatsappConnected: Boolean(store.wa_phone_id && (WA_TOKEN || isTwilioStore(store)) && !DRY_RUN), ai: AI_READY });
     }
     if (at('api', 'store', 'catalog') && M === 'PUT') {
       const id = str((await body(req, 2000)).catalogId, 40).replace(/\D/g, '');
@@ -917,6 +919,7 @@ async function route(req, res, url) {
 
     // Design tab: Claude draws an offer post, banner or poster as SVG from the owner's request.
     if (at('api', 'design') && M === 'POST') {
+      if (!DESIGN_ON) throw new HttpError(403, 'The design tool is switched off.');
       if (!AI_READY) throw new HttpError(503, 'The design tool needs the AI (ANTHROPIC_API_KEY) on the server.');
       const b = await body(req, 500000);
       const request = str(b.prompt, 1500);

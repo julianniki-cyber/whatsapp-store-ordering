@@ -203,6 +203,7 @@ async function openStore() {
     : 'WhatsApp is not connected yet. Add your products and try the bot on the Test tab meanwhile.';
   orders = []; sel = null; products = []; questions = []; knownNos = null; chatReady = false; $('tMsgs').innerHTML = '';
   $('tName').textContent = s.name; $('tAv').textContent = s.name.trim().slice(0, 2).toUpperCase();
+  document.querySelector('#vStore .tabs [data-tab=design]').hidden = !storeInfo.design;
   showTab('orders');
 }
 function showTab(t) {
